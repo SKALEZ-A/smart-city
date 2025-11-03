@@ -1,0 +1,168 @@
+---
+# Common role tasks for Smart City Traffic Optimizer
+# This role handles basic system configuration and prerequisites
+
+- name: Update system packages
+  package:
+    name: "*"
+    state: latest
+  when: update_packages | default(true)
+
+- name: Install common packages
+  package:
+    name:
+      - curl
+      - wget
+      - git
+      - vim
+      - htop
+      - iotop
+      - sysstat
+      - net-tools
+      - lsof
+      - tcpdump
+      - nmap
+      - jq
+      - tree
+      - unzip
+      - zip
+      - gzip
+      - bzip2
+      - tar
+      - rsync
+      - screen
+      - tmux
+      - chrony
+      - logrotate
+      - fail2ban
+      - ufw
+    state: present
+
+- name: Configure timezone
+  timezone:
+    name: "{{ system_timezone | default('UTC') }}"
+
+- name: Configure NTP
+  service:
+    name: chrony
+    state: started
+    enabled: true
+
+- name: Configure hostname
+  hostname:
+    name: "{{ inventory_hostname }}"
+
+- name: Update hosts file
+  lineinfile:
+    path: /etc/hosts
+    regexp: '^127\.0\.0\.1.*localhost'
+    line: "127.0.0.1 localhost {{ inventory_hostname }}"
+    state: present
+
+- name: Create common directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - /opt/smart-city
+    - /var/log/smart-city
+    - /var/backups/smart-city
+    - /etc/smart-city
+    - /usr/local/bin/smart-city
+
+- name: Configure logrotate for application logs
+  template:
+    src: logrotate.j2
+    dest: /etc/logrotate.d/smart-city
+    mode: '0644'
+
+- name: Configure system limits
+  pam_limits:
+    domain: '*'
+    limit_type: '{{ item.type }}'
+    limit_item: '{{ item.item }}'
+    value: '{{ item.value }}'
+  loop:
+    - { type: 'hard', item: 'nofile', value: '65536' }
+    - { type: 'soft', item: 'nofile', value: '65536' }
+    - { type: 'hard', item: 'nproc', value: '4096' }
+    - { type: 'soft', item: 'nproc', value: '4096' }
+
+- name: Configure kernel parameters
+  sysctl:
+    name: '{{ item.key }}'
+    value: '{{ item.value }}'
+    state: present
+    reload: yes
+  loop:
+    - { key: 'net.core.somaxconn', value: '65535' }
+    - { key: 'net.core.netdev_max_backlog', value: '5000' }
+    - { key: 'net.ipv4.tcp_max_syn_backlog', value: '65535' }
+    - { key: 'net.ipv4.ip_local_port_range', value: '1024 65535' }
+    - { key: 'net.ipv4.tcp_tw_reuse', value: '1' }
+    - { key: 'net.ipv4.tcp_fin_timeout', value: '30' }
+    - { key: 'net.ipv4.tcp_keepalive_time', value: '300' }
+    - { key: 'net.ipv4.tcp_keepalive_intvl', value: '30' }
+    - { key: 'net.ipv4.tcp_keepalive_probes', value: '3' }
+    - { key: 'vm.swappiness', value: '10' }
+    - { key: 'vm.dirty_ratio', value: '10' }
+    - { key: 'vm.dirty_background_ratio', value: '5' }
+    - { key: 'fs.file-max', value: '2097152' }
+
+- name: Disable transparent huge pages
+  command: echo never > /sys/kernel/mm/transparent_hugepage/enabled
+  ignore_errors: yes
+
+- name: Configure SSH hardening
+  lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: '^#?{{ item.key }}'
+    line: '{{ item.key }} {{ item.value }}'
+    state: present
+  loop:
+    - { key: 'PermitRootLogin', value: 'no' }
+    - { key: 'PasswordAuthentication', value: 'no' }
+    - { key: 'X11Forwarding', value: 'no' }
+    - { key: 'MaxAuthTries', value: '3' }
+    - { key: 'ClientAliveInterval', value: '300' }
+    - { key: 'ClientAliveCountMax', value: '2' }
+  notify: restart ssh
+
+- name: Configure fail2ban
+  template:
+    src: fail2ban.j2
+    dest: /etc/fail2ban/jail.d/smart-city.conf
+    mode: '0644'
+  notify: restart fail2ban
+
+- name: Configure UFW firewall
+  ufw:
+    state: enabled
+    policy:
+      incoming: deny
+      outgoing: allow
+    rule: allow
+    port: '22'
+    proto: tcp
+  when: configure_firewall | default(true)
+
+- name: Install monitoring agents
+  include_tasks: monitoring.yml
+  when: enable_monitoring | default(true)
+
+- name: Install backup utilities
+  include_tasks: backup.yml
+  when: enable_backup | default(true)
+
+- name: Configure system monitoring
+  include_tasks: system-monitoring.yml
+  when: enable_system_monitoring | default(true)
+
+- name: Setup log aggregation
+  include_tasks: logging.yml
+  when: enable_log_aggregation | default(true)
+
+- name: Configure security scanning
+  include_tasks: security.yml
+  when: enable_security_scanning | default(false)

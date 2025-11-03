@@ -1,0 +1,62 @@
+{
+  "name": "smart-city-traffic-optimizer",
+  "version": "1.0.0",
+  "description": "AI-Powered Smart City Traffic Optimization Platform",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "npm run build:backend && npm run build:frontend && npm run build:mobile",
+    "build:backend": "cd backend && npm run build",
+    "build:frontend": "cd frontend && npm run build",
+    "build:mobile": "cd mobile && npm run build",
+    "start": "concurrently \"npm run start:backend\" \"npm run start:frontend\" \"npm run start:mobile\"",
+    "start:backend": "cd backend && npm start",
+    "start:frontend": "cd frontend && npm start",
+    "start:mobile": "cd mobile && npm start",
+    "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\" \"npm run dev:mobile\"",
+    "dev:backend": "cd backend && npm run dev",
+    "dev:frontend": "cd frontend && npm run dev",
+    "dev:mobile": "cd mobile && npm run dev",
+    "test": "npm run test:backend && npm run test:frontend && npm run test:mobile",
+    "test:backend": "cd backend && npm test",
+    "test:frontend": "cd frontend && npm test",
+    "test:mobile": "cd mobile && npm test",
+    "lint": "eslint . --ext .js,.jsx,.ts,.tsx,.py",
+    "docker:build": "docker-compose build",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down",
+    "db:migrate": "cd backend && npm run db:migrate",
+    "db:seed": "cd backend && npm run db:seed"
+  },
+  "workspaces": [
+    "backend",
+    "frontend",
+    "mobile",
+    "ai-engine",
+    "iot-simulator",
+    "data-processor"
+  ],
+  "devDependencies": {
+    "concurrently": "^7.6.0",
+    "eslint": "^8.45.0",
+    "typescript": "^5.1.6",
+    "prettier": "^3.0.0"
+  },
+  "engines": {
+    "node": ">=18.0.0",
+    "npm": ">=8.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yourusername/smart-city-traffic-optimizer.git"
+  },
+  "keywords": [
+    "traffic-optimization",
+    "smart-city",
+    "ai",
+    "iot",
+    "real-time",
+    "urban-mobility"
+  ],
+  "author": "Smart City Traffic Team",
+  "license": "MIT"
+}

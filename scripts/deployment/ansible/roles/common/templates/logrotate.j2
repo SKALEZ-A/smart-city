@@ -1,0 +1,161 @@
+# Log rotation configuration for Smart City Traffic Optimizer
+# {{ ansible_managed }}
+
+/var/log/smart-city/*.log {
+    daily
+    missingok
+    rotate {{ logrotate_rotate | default(52) }}
+    compress
+    delaycompress
+    notifempty
+    create 0644 {{ deploy_user | default('deploy') }} {{ deploy_group | default('deploy') }}
+    postrotate
+        systemctl reload smart-city-backend || true
+        systemctl reload smart-city-frontend || true
+        systemctl reload smart-city-ai-engine || true
+        systemctl reload smart-city-data-processor || true
+        systemctl reload smart-city-iot-simulator || true
+    endscript
+}
+
+/var/log/smart-city/access.log {
+    daily
+    missingok
+    rotate {{ logrotate_rotate | default(52) }}
+    compress
+    delaycompress
+    notifempty
+    create 0644 {{ deploy_user | default('deploy') }} {{ deploy_group | default('deploy') }}
+    postrotate
+        systemctl reload nginx || true
+    endscript
+}
+
+/var/log/smart-city/error.log {
+    daily
+    missingok
+    rotate {{ logrotate_rotate | default(52) }}
+    compress
+    delaycompress
+    notifempty
+    create 0644 {{ deploy_user | default('deploy') }} {{ deploy_group | default('deploy') }}
+    postrotate
+        systemctl reload nginx || true
+    endscript
+}
+
+/var/log/smart-city/audit.log {
+    daily
+    missingok
+    rotate {{ logrotate_rotate | default(365) }}
+    compress
+    delaycompress
+    notifempty
+    create 0600 root root
+}
+
+/var/log/smart-city/security.log {
+    daily
+    missingok
+    rotate {{ logrotate_rotate | default(365) }}
+    compress
+    delaycompress
+    notifempty
+    create 0600 root root
+}
+
+/var/log/smart-city/performance.log {
+    daily
+    missingok
+    rotate {{ logrotate_rotate | default(30) }}
+    compress
+    delaycompress
+    notifempty
+    create 0644 {{ deploy_user | default('deploy') }} {{ deploy_group | default('deploy') }}
+}
+
+/var/log/smart-city/traffic.log {
+    hourly
+    missingok
+    rotate {{ logrotate_rotate | default(168) }}  # 7 days of hourly logs
+    compress
+    delaycompress
+    notifempty
+    create 0644 {{ deploy_user | default('deploy') }} {{ deploy_group | default('deploy') }}
+    maxsize {{ logrotate_maxsize | default('100M') }}
+}
+
+/var/log/smart-city/prediction.log {
+    daily
+    missingok
+    rotate {{ logrotate_rotate | default(30) }}
+    compress
+    delaycompress
+    notifempty
+    create 0644 {{ deploy_user | default('deploy') }} {{ deploy_group | default('deploy') }}
+}
+
+/var/log/smart-city/analytics.log {
+    daily
+    missingok
+    rotate {{ logrotate_rotate | default(90) }}
+    compress
+    delaycompress
+    notifempty
+    create 0644 {{ deploy_user | default('deploy') }} {{ deploy_group | default('deploy') }}
+}
+
+/var/log/smart-city/incident.log {
+    daily
+    missingok
+    rotate {{ logrotate_rotate | default(365) }}
+    compress
+    delaycompress
+    notifempty
+    create 0644 {{ deploy_user | default('deploy') }} {{ deploy_group | default('deploy') }}
+}
+
+/var/log/smart-city/iot.log {
+    hourly
+    missingok
+    rotate {{ logrotate_rotate | default(168) }}
+    compress
+    delaycompress
+    notifempty
+    create 0644 {{ deploy_user | default('deploy') }} {{ deploy_group | default('deploy') }}
+    maxsize {{ logrotate_maxsize | default('100M') }}
+}
+
+/var/log/smart-city/backup.log {
+    daily
+    missingok
+    rotate {{ logrotate_rotate | default(30) }}
+    compress
+    delaycompress
+    notifempty
+    create 0644 {{ deploy_user | default('deploy') }} {{ deploy_group | default('deploy') }}
+    postrotate
+        # Trigger log analysis after rotation
+        /usr/local/bin/smart-city/log-analyzer || true
+    endscript
+}
+
+/var/log/smart-city/monitoring.log {
+    daily
+    missingok
+    rotate {{ logrotate_rotate | default(30) }}
+    compress
+    delaycompress
+    notifempty
+    create 0644 {{ deploy_user | default('deploy') }} {{ deploy_group | default('deploy') }}
+}
+
+/var/log/smart-city/deployment.log {
+    daily
+    missingok
+    rotate {{ logrotate_rotate | default(90) }}
+    compress
+    delaycompress
+    notifempty
+    create 0644 {{ deploy_user | default('deploy') }} {{ deploy_group | default('deploy') }}
+}

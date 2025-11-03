@@ -1,0 +1,265 @@
+# Prometheus configuration for Smart City Traffic Optimizer
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  scrape_timeout: 10s
+
+rule_files:
+  - "alert_rules.yml"
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+          - alertmanager:9093
+
+scrape_configs:
+  # API Service
+  - job_name: 'api'
+    static_configs:
+      - targets: ['api:3000']
+    metrics_path: '/metrics'
+    scrape_interval: 10s
+    scrape_timeout: 5s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'api-service'
+
+  # AI Engine Service
+  - job_name: 'ai-engine'
+    static_configs:
+      - targets: ['ai-engine:8000']
+    metrics_path: '/metrics'
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'ai-engine-service'
+
+  # IoT Simulator
+  - job_name: 'iot-simulator'
+    static_configs:
+      - targets: ['iot-simulator:4000']
+    metrics_path: '/metrics'
+    scrape_interval: 20s
+    scrape_timeout: 10s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'iot-simulator-service'
+
+  # Data Processor
+  - job_name: 'data-processor'
+    static_configs:
+      - targets: ['data-processor:5000']
+    metrics_path: '/metrics'
+    scrape_interval: 15s
+    scrape_timeout: 5s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'data-processor-service'
+
+  # PostgreSQL Database
+  - job_name: 'postgres'
+    static_configs:
+      - targets: ['postgres:5432']
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    metrics_path: '/metrics'
+    params:
+      collect[]:
+        - 'pg_stat_database'
+        - 'pg_stat_bgwriter'
+        - 'pg_stat_activity'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'postgres-database'
+
+  # Redis Cache
+  - job_name: 'redis'
+    static_configs:
+      - targets: ['redis:6379']
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    metrics_path: '/metrics'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'redis-cache'
+
+  # Node Exporter (System metrics)
+  - job_name: 'node-exporter'
+    static_configs:
+      - targets: ['node-exporter:9100']
+    scrape_interval: 15s
+    scrape_timeout: 5s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'system-metrics'
+
+  # Kafka (Message Queue)
+  - job_name: 'kafka'
+    static_configs:
+      - targets: ['kafka:9092']
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    metrics_path: '/metrics'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'kafka-mq'
+
+  # NGINX (Load Balancer)
+  - job_name: 'nginx'
+    static_configs:
+      - targets: ['nginx:80']
+    scrape_interval: 15s
+    scrape_timeout: 5s
+    metrics_path: '/metrics'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'nginx-lb'
+
+  # Elasticsearch (Search)
+  - job_name: 'elasticsearch'
+    static_configs:
+      - targets: ['elasticsearch:9200']
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    metrics_path: '/_prometheus/metrics/cluster'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'elasticsearch-search'
+
+  # InfluxDB (Time Series)
+  - job_name: 'influxdb'
+    static_configs:
+      - targets: ['influxdb:8086']
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    metrics_path: '/metrics'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'influxdb-tsdb'
+
+  # Grafana (Visualization)
+  - job_name: 'grafana'
+    static_configs:
+      - targets: ['grafana:3000']
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    metrics_path: '/metrics'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'grafana-viz'
+
+  # Traffic Sensors (IoT Devices)
+  - job_name: 'traffic-sensors'
+    static_configs:
+      - targets:
+        - 'sensor-001:8080'
+        - 'sensor-002:8080'
+        - 'sensor-003:8080'
+    scrape_interval: 10s
+    scrape_timeout: 5s
+    metrics_path: '/metrics'
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: '(.+):.+'
+        target_label: sensor_id
+        replacement: '${1}'
+
+  # Air Quality Sensors
+  - job_name: 'air-quality-sensors'
+    static_configs:
+      - targets:
+        - 'aq-sensor-001:8080'
+        - 'aq-sensor-002:8080'
+        - 'aq-sensor-003:8080'
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    metrics_path: '/metrics'
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: '(.+):.+'
+        target_label: sensor_id
+        replacement: '${1}'
+
+  # Camera Systems
+  - job_name: 'camera-systems'
+    static_configs:
+      - targets:
+        - 'camera-001:8080'
+        - 'camera-002:8080'
+        - 'camera-003:8080'
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    metrics_path: '/metrics'
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: '(.+):.+'
+        target_label: camera_id
+        replacement: '${1}'
+
+  # Blackbox Exporter (External services monitoring)
+  - job_name: 'blackbox'
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+        - https://api.smartcitytraffic.com/health
+        - https://frontend.smartcitytraffic.com/
+        - https://docs.smartcitytraffic.com/
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  # Pushgateway (Batch jobs and cron jobs)
+  - job_name: 'pushgateway'
+    static_configs:
+      - targets: ['pushgateway:9091']
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    honor_labels: true
+
+  # Custom metrics from application code
+  - job_name: 'custom-metrics'
+    static_configs:
+      - targets: ['metrics-collector:8080']
+    scrape_interval: 15s
+    scrape_timeout: 5s
+    metrics_path: '/metrics'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'custom-metrics-collector'
+
+remote_write:
+  - url: "http://influxdb:8086/api/v1/prom/write?db=metrics&u=admin&p=admin123"
+    write_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'traffic_.*'
+        action: keep
+      - source_labels: [__name__]
+        regex: 'prediction_.*'
+        action: keep
+      - source_labels: [__name__]
+        regex: 'incident_.*'
+        action: keep
+      - source_labels: [__name__]
+        regex: 'system_.*'
+        action: keep

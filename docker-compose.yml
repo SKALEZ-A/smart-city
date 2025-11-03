@@ -1,0 +1,372 @@
+version: '3.8'
+
+services:
+  # ===========================================
+  # DATABASE SERVICES
+  # ===========================================
+
+  postgres:
+    image: postgis/postgis:14-3.3
+    container_name: smart-city-postgres
+    environment:
+      POSTGRES_DB: smart_city_traffic
+      POSTGRES_USER: traffic_user
+      POSTGRES_PASSWORD: traffic_pass
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./config/database/migrations:/docker-entrypoint-initdb.d
+    ports:
+      - "5432:5432"
+    networks:
+      - traffic-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U traffic_user -d smart_city_traffic"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  influxdb:
+    image: influxdb:2.7
+    container_name: smart-city-influxdb
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: traffic_user
+      DOCKER_INFLUXDB_INIT_PASSWORD: traffic_pass
+      DOCKER_INFLUXDB_INIT_ORG: smart_city
+      DOCKER_INFLUXDB_INIT_BUCKET: traffic_metrics
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: smart_city_token
+    volumes:
+      - influxdb_data:/var/lib/influxdb2
+      - influxdb_config:/etc/influxdb2
+    ports:
+      - "8086:8086"
+    networks:
+      - traffic-network
+    restart: unless-stopped
+
+  mongodb:
+    image: mongo:7.0
+    container_name: smart-city-mongodb
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: admin_pass
+      MONGO_INITDB_DATABASE: smart_city_traffic
+    volumes:
+      - mongodb_data:/data/db
+      - ./config/database/mongo-init:/docker-entrypoint-initdb.d
+    ports:
+      - "27017:27017"
+    networks:
+      - traffic-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: smart-city-redis
+    command: redis-server --appendonly yes --requirepass traffic_redis
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - traffic-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ===========================================
+  # MESSAGE QUEUE & STREAMING
+  # ===========================================
+
+  kafka:
+    image: confluentinc/cp-kafka:7.4.0
+    container_name: smart-city-kafka
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    ports:
+      - "9092:9092"
+    networks:
+      - traffic-network
+    restart: unless-stopped
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.0
+    container_name: smart-city-zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+      - zookeeper_logs:/var/lib/zookeeper/log
+    networks:
+      - traffic-network
+    restart: unless-stopped
+
+  mqtt:
+    image: eclipse-mosquitto:2.0
+    container_name: smart-city-mqtt
+    volumes:
+      - ./config/mqtt/mosquitto.conf:/mosquitto/config/mosquitto.conf
+      - mqtt_data:/mosquitto/data
+      - mqtt_logs:/mosquitto/log
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    networks:
+      - traffic-network
+    restart: unless-stopped
+
+  # ===========================================
+  # APPLICATION SERVICES
+  # ===========================================
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: smart-city-backend
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      MONGODB_URI: mongodb://traffic_user:traffic_pass@mongodb:27017/smart_city_traffic
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: smart_city_traffic
+      POSTGRES_USER: traffic_user
+      POSTGRES_PASSWORD: traffic_pass
+      INFLUXDB_HOST: influxdb
+      INFLUXDB_PORT: 8086
+      INFLUXDB_DB: traffic_metrics
+      INFLUXDB_USER: traffic_user
+      INFLUXDB_PASSWORD: traffic_pass
+      REDIS_URL: redis://:traffic_redis@redis:6379
+      MQTT_URL: mqtt://mqtt:1883
+      KAFKA_BROKERS: kafka:29092
+      JWT_SECRET: your_super_secret_jwt_key_here
+      CORS_ORIGIN: http://localhost:3001,http://localhost:3002
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+      mqtt:
+        condition: service_started
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./backend/src:/app/src
+      - ./backend/models:/app/models
+      - /tmp/.cache
+    networks:
+      - traffic-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: smart-city-frontend
+    environment:
+      REACT_APP_API_URL: http://localhost:3000
+      REACT_APP_WS_URL: ws://localhost:3000
+      REACT_APP_MAPBOX_TOKEN: your_mapbox_token_here
+    depends_on:
+      - backend
+    ports:
+      - "3001:80"
+    networks:
+      - traffic-network
+    restart: unless-stopped
+
+  # ===========================================
+  # MONITORING & LOGGING
+  # ===========================================
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: smart-city-prometheus
+    volumes:
+      - ./config/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=200h'
+      - '--web.enable-lifecycle'
+    ports:
+      - "9090:9090"
+    networks:
+      - traffic-network
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: smart-city-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./config/monitoring/grafana/provisioning:/etc/grafana/provisioning
+    ports:
+      - "3002:3000"
+    networks:
+      - traffic-network
+    restart: unless-stopped
+
+  # ===========================================
+  # DEVELOPMENT & TESTING
+  # ===========================================
+
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: smart-city-pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@smartcity.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    ports:
+      - "5050:80"
+    networks:
+      - traffic-network
+    restart: unless-stopped
+    depends_on:
+      - postgres
+
+  mongo-express:
+    image: mongo-express:latest
+    container_name: smart-city-mongo-express
+    environment:
+      ME_CONFIG_MONGODB_ADMINUSERNAME: admin
+      ME_CONFIG_MONGODB_ADMINPASSWORD: admin_pass
+      ME_CONFIG_MONGODB_URL: mongodb://admin:admin_pass@mongodb:27017/
+      ME_CONFIG_BASICAUTH_USERNAME: admin
+      ME_CONFIG_BASICAUTH_PASSWORD: admin
+    ports:
+      - "8081:8081"
+    networks:
+      - traffic-network
+    restart: unless-stopped
+    depends_on:
+      - mongodb
+
+  # ===========================================
+  # AI & ML SERVICES
+  # ===========================================
+
+  ai-engine:
+    build:
+      context: ./ai-engine
+      dockerfile: Dockerfile
+    container_name: smart-city-ai-engine
+    environment:
+      MONGODB_URI: mongodb://traffic_user:traffic_pass@mongodb:27017/smart_city_traffic
+      REDIS_URL: redis://:traffic_redis@redis:6379
+      MODEL_STORAGE_PATH: /app/models
+    volumes:
+      - ai_models:/app/models
+      - ./ai-engine/src:/app/src
+    networks:
+      - traffic-network
+    restart: unless-stopped
+    depends_on:
+      - mongodb
+      - redis
+
+  # ===========================================
+  # IoT & DATA PROCESSING
+  # ===========================================
+
+  iot-simulator:
+    build:
+      context: ./iot-simulator
+      dockerfile: Dockerfile
+    container_name: smart-city-iot-simulator
+    environment:
+      MQTT_URL: mqtt://mqtt:1883
+      API_URL: http://backend:3000
+      SIMULATION_SPEED: 1.0
+      NUM_SENSORS: 100
+    depends_on:
+      - mqtt
+      - backend
+    networks:
+      - traffic-network
+    restart: unless-stopped
+
+  data-processor:
+    build:
+      context: ./data-processor
+      dockerfile: Dockerfile
+    container_name: smart-city-data-processor
+    environment:
+      KAFKA_BROKERS: kafka:29092
+      MONGODB_URI: mongodb://traffic_user:traffic_pass@mongodb:27017/smart_city_traffic
+      INFLUXDB_HOST: influxdb
+      INFLUXDB_PORT: 8086
+      REDIS_URL: redis://:traffic_redis@redis:6379
+    depends_on:
+      - kafka
+      - mongodb
+      - influxdb
+      - redis
+    networks:
+      - traffic-network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  influxdb_data:
+  influxdb_config:
+  mongodb_data:
+  redis_data:
+  kafka_data:
+  zookeeper_data:
+  zookeeper_logs:
+  mqtt_data:
+  mqtt_logs:
+  prometheus_data:
+  grafana_data:
+  pgadmin_data:
+  ai_models:
+
+networks:
+  traffic-network:
+    driver: bridge

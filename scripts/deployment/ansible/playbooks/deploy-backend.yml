@@ -1,0 +1,344 @@
+---
+# Smart City Traffic Optimizer - Backend Deployment Playbook
+# This playbook deploys the backend services to target environments
+
+- name: Deploy Smart City Traffic Backend
+  hosts: backend_servers
+  become: true
+  gather_facts: true
+  vars_files:
+    - ../../../config/ansible/vars/{{ env }}.yml
+    - ../../../config/ansible/vars/secrets.yml
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+    deploy_user: deploy
+    deploy_group: deploy
+    app_name: smart-city-traffic-backend
+    app_version: "{{ lookup('env', 'CI_COMMIT_SHA') | default('latest') }}"
+    docker_registry: "{{ docker_registry_url }}"
+    docker_image: "{{ docker_registry }}/smart-city-traffic-backend:{{ app_version }}"
+
+  pre_tasks:
+    - name: Update package cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+      when: ansible_os_family == 'Debian'
+
+    - name: Update package cache (RedHat)
+      yum:
+        update_cache: yes
+      when: ansible_os_family == 'RedHat'
+
+    - name: Ensure required packages are installed
+      package:
+        name:
+          - curl
+          - wget
+          - git
+          - unzip
+          - python3
+          - python3-pip
+          - docker.io
+          - docker-compose
+        state: present
+
+    - name: Install Docker Python library
+      pip:
+        name: docker
+        state: present
+
+    - name: Create deploy user
+      user:
+        name: "{{ deploy_user }}"
+        group: "{{ deploy_group }}"
+        system: yes
+        shell: /bin/bash
+        home: "/home/{{ deploy_user }}"
+        create_home: yes
+        state: present
+
+    - name: Create application directories
+      file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_group }}"
+        mode: '0755'
+      loop:
+        - /opt/{{ app_name }}
+        - /opt/{{ app_name }}/releases
+        - /opt/{{ app_name }}/shared
+        - /opt/{{ app_name }}/shared/config
+        - /opt/{{ app_name }}/shared/logs
+        - /opt/{{ app_name }}/shared/data
+        - /var/log/{{ app_name }}
+
+  roles:
+    - common
+    - docker
+    - nginx
+    - postgresql
+    - redis
+    - monitoring
+
+  tasks:
+    # Docker tasks
+    - name: Login to Docker registry
+      docker_login:
+        registry: "{{ docker_registry_url }}"
+        username: "{{ docker_registry_username }}"
+        password: "{{ docker_registry_password }}"
+      when: docker_registry_username is defined
+
+    - name: Pull Docker image
+      docker_image:
+        name: "{{ docker_image }}"
+        source: pull
+        force: yes
+
+    - name: Create Docker network
+      docker_network:
+        name: "{{ app_name }}_network"
+        driver: bridge
+        state: present
+
+    # Application deployment
+    - name: Create release directory
+      file:
+        path: "/opt/{{ app_name }}/releases/{{ app_version }}"
+        state: directory
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_group }}"
+        mode: '0755'
+
+    - name: Copy docker-compose file
+      template:
+        src: ../../../config/docker/docker-compose.backend.yml.j2
+        dest: "/opt/{{ app_name }}/releases/{{ app_version }}/docker-compose.yml"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_group }}"
+        mode: '0644'
+
+    - name: Copy environment configuration
+      template:
+        src: ../../../config/docker/.env.backend.j2
+        dest: "/opt/{{ app_name }}/releases/{{ app_version }}/.env"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_group }}"
+        mode: '0600'
+
+    - name: Copy application configuration files
+      copy:
+        src: "../../../backend/config/{{ env }}/"
+        dest: "/opt/{{ app_name }}/shared/config/"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_group }}"
+        mode: '0644'
+
+    # Database tasks
+    - name: Run database migrations
+      docker_container:
+        name: "{{ app_name }}_migration_{{ app_version }}"
+        image: "{{ docker_image }}"
+        command: npm run migrate
+        env_file: "/opt/{{ app_name }}/releases/{{ app_version }}/.env"
+        networks:
+          - name: "{{ app_name }}_network"
+        cleanup: yes
+        state: started
+      when: run_migrations | default(true)
+
+    - name: Seed database
+      docker_container:
+        name: "{{ app_name }}_seed_{{ app_version }}"
+        image: "{{ docker_image }}"
+        command: npm run seed
+        env_file: "/opt/{{ app_name }}/releases/{{ app_version }}/.env"
+        networks:
+          - name: "{{ app_name }}_network"
+        cleanup: yes
+        state: started
+      when: seed_database | default(false)
+
+    # Application startup
+    - name: Stop existing containers
+      docker_compose:
+        project_src: "/opt/{{ app_name }}/current"
+        state: absent
+      ignore_errors: yes
+
+    - name: Create current symlink
+      file:
+        src: "/opt/{{ app_name }}/releases/{{ app_version }}"
+        dest: "/opt/{{ app_name }}/current"
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_group }}"
+        state: link
+        force: yes
+
+    - name: Start application containers
+      docker_compose:
+        project_src: "/opt/{{ app_name }}/current"
+        state: present
+        pull: yes
+
+    # Health checks
+    - name: Wait for application to be healthy
+      uri:
+        url: "http://localhost:{{ backend_port }}/health"
+        status_code: 200
+        timeout: 60
+      register: health_check
+      until: health_check.status == 200
+      retries: 30
+      delay: 10
+
+    # Cleanup old releases
+    - name: Find old releases
+      find:
+        paths: "/opt/{{ app_name }}/releases"
+        file_type: directory
+        age: "7d"
+        age_stamp: mtime
+      register: old_releases
+
+    - name: Remove old releases
+      file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ old_releases.files }}"
+      when: old_releases.files | length > 3
+
+    # Monitoring and alerting
+    - name: Update monitoring configuration
+      template:
+        src: ../../../config/monitoring/prometheus/backend.yml.j2
+        dest: "/etc/prometheus/targets/backend.yml"
+        mode: '0644'
+      notify: reload prometheus
+
+    - name: Create systemd service for application
+      template:
+        src: ../../../config/systemd/smart-city-backend.service.j2
+        dest: "/etc/systemd/system/{{ app_name }}.service"
+        mode: '0644'
+      notify: reload systemd
+
+    # Security hardening
+    - name: Configure firewall
+      ufw:
+        rule: allow
+        port: "{{ backend_port }}"
+        proto: tcp
+      when: configure_firewall | default(true)
+
+    - name: Configure log rotation
+      template:
+        src: ../../../config/logrotate/smart-city-backend.j2
+        dest: "/etc/logrotate.d/{{ app_name }}"
+        mode: '0644'
+
+    # SSL/TLS configuration
+    - name: Generate SSL certificate
+      command: >
+        certbot certonly --standalone
+        --non-interactive
+        --agree-tos
+        --email {{ letsencrypt_email }}
+        --domain {{ backend_domain }}
+      when: enable_ssl | default(false)
+      ignore_errors: yes
+
+    # Backup configuration
+    - name: Configure database backups
+      template:
+        src: ../../../config/backup/postgresql.j2
+        dest: "/etc/cron.daily/{{ app_name }}-backup"
+        mode: '0755'
+
+    # Performance optimization
+    - name: Configure system limits
+      pam_limits:
+        domain: "{{ deploy_user }}"
+        limit_type: hard
+        limit_item: nofile
+        value: 65536
+
+    - name: Configure kernel parameters
+      sysctl:
+        name: "{{ item.key }}"
+        value: "{{ item.value }}"
+        state: present
+        reload: yes
+      loop:
+        - { key: 'net.core.somaxconn', value: '65535' }
+        - { key: 'net.ipv4.tcp_max_syn_backlog', value: '65535' }
+        - { key: 'net.ipv4.ip_local_port_range', value: '1024 65535' }
+
+  handlers:
+    - name: reload prometheus
+      systemd:
+        name: prometheus
+        state: reloaded
+
+    - name: reload systemd
+      systemd:
+        daemon_reload: yes
+
+  post_tasks:
+    - name: Run smoke tests
+      uri:
+        url: "http://localhost:{{ backend_port }}/api/health"
+        status_code: 200
+      register: smoke_test
+      failed_when: smoke_test.status != 200
+
+    - name: Notify deployment completion
+      slack:
+        token: "{{ slack_token }}"
+        msg: |
+          :rocket: Backend deployment completed successfully!
+
+          *Environment:* {{ env }}
+          *Version:* {{ app_version }}
+          *Host:* {{ inventory_hostname }}
+          *Time:* {{ ansible_date_time.iso8601 }}
+        channel: "{{ slack_channel }}"
+        username: "Ansible"
+      when: slack_token is defined
+      ignore_errors: yes
+
+    - name: Send deployment metrics
+      uri:
+        url: "{{ metrics_endpoint }}"
+        method: POST
+        body_format: json
+        body:
+          event: "deployment_completed"
+          service: "backend"
+          environment: "{{ env }}"
+          version: "{{ app_version }}"
+          duration: "{{ ansible_date_time.epoch - ansible_date_time.epoch }}"
+      when: metrics_endpoint is defined
+      ignore_errors: yes
+
+    - name: Create deployment marker
+      file:
+        path: "/opt/{{ app_name }}/deployments/{{ app_version }}.deployed"
+        state: touch
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_group }}"
+        mode: '0644'
+
+    - name: Print deployment summary
+      debug:
+        msg: |
+          ===== DEPLOYMENT SUMMARY =====
+          Environment: {{ env }}
+          Version: {{ app_version }}
+          Host: {{ inventory_hostname }}
+          Application URL: http://{{ backend_domain }}:{{ backend_port }}
+          Health Check: http://{{ backend_domain }}:{{ backend_port }}/health
+          Logs: tail -f /var/log/{{ app_name }}/*.log
+          Containers: docker ps | grep {{ app_name }}

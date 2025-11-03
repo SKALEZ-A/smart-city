@@ -1,0 +1,80 @@
+# PostgreSQL Client Authentication Configuration File
+# {{ ansible_managed }}
+
+# TYPE  DATABASE        USER            ADDRESS                 METHOD
+
+# "local" is for Unix domain socket connections only
+local   all             postgres                                peer
+
+# IPv4 local connections:
+local   all             all                                     md5
+
+# IPv6 local connections:
+local   all             all                                     md5
+
+# Allow replication connections from localhost, by a user with the
+# replication privilege.
+local   replication     all                                     peer
+
+# Allow local connections for the smart_city database
+local   smart_city_{{ env }}   {{ db_user }}                     md5
+local   smart_city_{{ env }}   postgres                          md5
+
+# Allow connections from backend servers
+{% for host in backend_hosts %}
+host    smart_city_{{ env }}   {{ db_user }}     {{ host }}/32      md5
+host    smart_city_{{ env }}   postgres          {{ host }}/32      md5
+{% endfor %}
+
+# Allow connections from application servers
+{% for host in app_hosts %}
+host    smart_city_{{ env }}   {{ db_user }}     {{ host }}/32      md5
+host    smart_city_{{ env }}   postgres          {{ host }}/32      md5
+{% endfor %}
+
+# Allow connections from monitoring servers
+{% for host in monitoring_hosts %}
+host    smart_city_{{ env }}   {{ db_monitor_user | default('monitor') }}   {{ host }}/32      md5
+host    postgres         {{ db_monitor_user | default('monitor') }}   {{ host }}/32      md5
+{% endfor %}
+
+# Allow connections from bastion hosts
+{% for host in bastion_hosts %}
+host    all              all             {{ host }}/32            md5
+{% endfor %}
+
+# Allow connections from CI/CD servers
+{% if ci_cd_hosts is defined %}
+{% for host in ci_cd_hosts %}
+host    smart_city_{{ env }}   {{ db_user }}     {{ host }}/32      md5
+host    smart_city_{{ env }}   postgres          {{ host }}/32      md5
+{% endfor %}
+{% endif %}
+
+# Replication connections
+{% if postgresql_replication_enabled %}
+{% for host in replica_hosts %}
+host    replication     {{ db_replication_user | default('replicator') }}   {{ host }}/32      md5
+{% endfor %}
+{% endif %}
+
+# IPv4 connections from application networks
+{% for network in app_networks %}
+host    smart_city_{{ env }}   {{ db_user }}     {{ network }}      md5
+{% endfor %}
+
+# IPv4 connections from monitoring networks
+{% for network in monitoring_networks %}
+host    postgres         {{ db_monitor_user | default('monitor') }}   {{ network }}      md5
+host    smart_city_{{ env }}   {{ db_monitor_user | default('monitor') }}   {{ network }}      md5
+{% endfor %}
+
+# IPv4 connections from admin networks (full access)
+{% for network in admin_networks %}
+host    all              postgres        {{ network }}            md5
+host    all              {{ db_user }}   {{ network }}            md5
+{% endfor %}
+
+# Reject all other connections
+host    all             all             0.0.0.0/0               reject
+host    all             all             ::/0                    reject

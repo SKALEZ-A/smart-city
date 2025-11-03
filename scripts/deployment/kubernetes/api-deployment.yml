@@ -1,0 +1,656 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: smart-city-traffic-api
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+    component: api
+    version: v1.0.0
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: smart-city-traffic-api
+      component: api
+  template:
+    metadata:
+      labels:
+        app: smart-city-traffic-api
+        component: api
+        version: v1.0.0
+    spec:
+      containers:
+      - name: api
+        image: smartcitytraffic/api:latest
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 3000
+          name: http
+          protocol: TCP
+        env:
+        - name: NODE_ENV
+          value: "production"
+        - name: PORT
+          value: "3000"
+        - name: API_URL
+          value: "https://api.smartcitytraffic.com"
+        - name: CLIENT_URL
+          value: "https://app.smartcitytraffic.com"
+        - name: DB_HOST
+          valueFrom:
+            secretKeyRef:
+              name: database-secrets
+              key: host
+        - name: DB_PORT
+          value: "5432"
+        - name: DB_NAME
+          value: "smart_city_traffic_prod"
+        - name: DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: database-secrets
+              key: username
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: database-secrets
+              key: password
+        - name: REDIS_HOST
+          value: "redis-service"
+        - name: REDIS_PORT
+          value: "6379"
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: redis-secrets
+              key: password
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: jwt-secrets
+              key: secret
+        - name: JWT_REFRESH_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: jwt-secrets
+              key: refresh-secret
+        - name: KAFKA_BROKERS
+          value: "kafka-service:9092"
+        - name: MQTT_HOST
+          value: "mqtt-service"
+        - name: MQTT_PORT
+          value: "1883"
+        - name: INFLUXDB_HOST
+          value: "http://influxdb-service:8086"
+        - name: INFLUXDB_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: influxdb-secrets
+              key: token
+        - name: MONGODB_URI
+          valueFrom:
+            secretKeyRef:
+              name: mongodb-secrets
+              key: connection-string
+        - name: ELASTICSEARCH_NODE
+          value: "https://elasticsearch-service:9200"
+        - name: ELASTICSEARCH_AUTH_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: elasticsearch-secrets
+              key: username
+        - name: ELASTICSEARCH_AUTH_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: elasticsearch-secrets
+              key: password
+        - name: OPENWEATHER_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: api-keys
+              key: openweather
+        - name: MAPBOX_ACCESS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: api-keys
+              key: mapbox
+        - name: SENDGRID_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: api-keys
+              key: sendgrid
+        - name: TWILIO_ACCOUNT_SID
+          valueFrom:
+            secretKeyRef:
+              name: api-keys
+              key: twilio-sid
+        - name: TWILIO_AUTH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: api-keys
+              key: twilio-token
+        - name: AWS_REGION
+          valueFrom:
+            configMapKeyRef:
+              name: aws-config
+              key: region
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: aws-secrets
+              key: access-key-id
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: aws-secrets
+              key: secret-access-key
+        - name: LOG_LEVEL
+          value: "warn"
+        - name: LOG_FORMAT
+          value: "json"
+        resources:
+          limits:
+            cpu: "1000m"
+            memory: "2Gi"
+          requests:
+            cpu: "500m"
+            memory: "1Gi"
+        livenessProbe:
+          httpGet:
+            path: /api/health
+            port: 3000
+            scheme: HTTP
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+          successThreshold: 1
+        readinessProbe:
+          httpGet:
+            path: /api/health
+            port: 3000
+            scheme: HTTP
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+          successThreshold: 1
+        startupProbe:
+          httpGet:
+            path: /api/health
+            port: 3000
+            scheme: HTTP
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 30
+          successThreshold: 1
+        volumeMounts:
+        - name: logs
+          mountPath: /app/logs
+        - name: uploads
+          mountPath: /app/uploads
+        - name: cache
+          mountPath: /app/cache
+      volumes:
+      - name: logs
+        persistentVolumeClaim:
+          claimName: api-logs-pvc
+      - name: uploads
+        persistentVolumeClaim:
+          claimName: uploads-pvc
+      - name: cache
+        emptyDir: {}
+      initContainers:
+      - name: wait-for-db
+        image: busybox:1.35
+        command: ['sh', '-c', 'until nc -z postgres-service 5432; do echo waiting for postgres; sleep 2; done;']
+      - name: wait-for-redis
+        image: busybox:1.35
+        command: ['sh', '-c', 'until nc -z redis-service 6379; do echo waiting for redis; sleep 2; done;']
+      - name: wait-for-kafka
+        image: busybox:1.35
+        command: ['sh', '-c', 'until nc -z kafka-service 9092; do echo waiting for kafka; sleep 2; done;']
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app
+                  operator: In
+                  values:
+                  - smart-city-traffic-api
+              topologyKey: kubernetes.io/hostname
+      tolerations:
+      - key: "node-type"
+        operator: "Equal"
+        value: "application"
+        effect: "NoSchedule"
+      nodeSelector:
+        node-type: application
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-service
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+    component: api
+spec:
+  type: ClusterIP
+  ports:
+  - port: 3000
+    targetPort: 3000
+    protocol: TCP
+    name: http
+  selector:
+    app: smart-city-traffic-api
+    component: api
+
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api-ingress
+  namespace: production
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/rate-limit: "100"
+    nginx.ingress.kubernetes.io/rate-limit-window: "1m"
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+  labels:
+    app: smart-city-traffic-api
+spec:
+  ingressClassName: nginx
+  tls:
+  - hosts:
+    - api.smartcitytraffic.com
+    secretName: api-tls-secret
+  rules:
+  - host: api.smartcitytraffic.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: api-service
+            port:
+              number: 3000
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-config
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+data:
+  CORS_ORIGIN: "https://app.smartcitytraffic.com,https://admin.smartcitytraffic.com"
+  CORS_CREDENTIALS: "true"
+  RATE_LIMIT_WINDOW_MS: "900000"
+  RATE_LIMIT_MAX_REQUESTS: "1000"
+  HEALTH_CHECK_ENABLED: "true"
+  METRICS_ENABLED: "true"
+  CACHE_ENABLED: "true"
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: database-secrets
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+type: Opaque
+data:
+  host: cG9zdGdyZXMtc2VydmljZQ==  # base64 encoded
+  username: c21hcnRjaXR5X2FkbWlu  # base64 encoded
+  password: <BASE64_ENCODED_PASSWORD>  # To be filled during deployment
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: redis-secrets
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+type: Opaque
+data:
+  password: <BASE64_ENCODED_REDIS_PASSWORD>  # To be filled during deployment
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: jwt-secrets
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+type: Opaque
+data:
+  secret: <BASE64_ENCODED_JWT_SECRET>  # To be filled during deployment
+  refresh-secret: <BASE64_ENCODED_JWT_REFRESH_SECRET>  # To be filled during deployment
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: influxdb-secrets
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+type: Opaque
+data:
+  token: <BASE64_ENCODED_INFLUXDB_TOKEN>  # To be filled during deployment
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mongodb-secrets
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+type: Opaque
+data:
+  connection-string: <BASE64_ENCODED_MONGODB_URI>  # To be filled during deployment
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: elasticsearch-secrets
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+type: Opaque
+data:
+  username: ZWxhc3RpYw==  # base64 encoded "elastic"
+  password: <BASE64_ENCODED_ELASTIC_PASSWORD>  # To be filled during deployment
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: api-keys
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+type: Opaque
+data:
+  openweather: <BASE64_ENCODED_OPENWEATHER_KEY>  # To be filled during deployment
+  mapbox: <BASE64_ENCODED_MAPBOX_TOKEN>  # To be filled during deployment
+  sendgrid: <BASE64_ENCODED_SENDGRID_KEY>  # To be filled during deployment
+  twilio-sid: <BASE64_ENCODED_TWILIO_SID>  # To be filled during deployment
+  twilio-token: <BASE64_ENCODED_TWILIO_TOKEN>  # To be filled during deployment
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aws-config
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+data:
+  region: "us-east-1"
+  s3-bucket: "smartcity-traffic-prod-data"
+  cloudfront-distribution: <CLOUDFRONT_DISTRIBUTION_ID>
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aws-secrets
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+type: Opaque
+data:
+  access-key-id: <BASE64_ENCODED_AWS_ACCESS_KEY_ID>  # To be filled during deployment
+  secret-access-key: <BASE64_ENCODED_AWS_SECRET_ACCESS_KEY>  # To be filled during deployment
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: api-logs-pvc
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+  storageClassName: fast-ssd
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: uploads-pvc
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 100Gi
+  storageClassName: standard
+
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api-hpa
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: smart-city-traffic-api
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+      - type: Percent
+        value: 10
+        periodSeconds: 60
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+      - type: Percent
+        value: 50
+        periodSeconds: 60
+      - type: Pods
+        value: 2
+        periodSeconds: 60
+      selectPolicy: Max
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api-pdb
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: smart-city-traffic-api
+      component: api
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: api-service-account
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+automountServiceAccountToken: false
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: api-role
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: api-role-binding
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+subjects:
+- kind: ServiceAccount
+  name: api-service-account
+  namespace: production
+roleRef:
+  kind: Role
+  name: api-role
+  apiGroup: rbac.authorization.k8s.io
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-network-policy
+  namespace: production
+  labels:
+    app: smart-city-traffic-api
+spec:
+  podSelector:
+    matchLabels:
+      app: smart-city-traffic-api
+      component: api
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: ingress-nginx
+    ports:
+    - protocol: TCP
+      port: 3000
+  - from:
+    - podSelector:
+        matchLabels:
+          app: smart-city-traffic-web
+    ports:
+    - protocol: TCP
+      port: 3000
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: postgres
+    ports:
+    - protocol: TCP
+      port: 5432
+  - to:
+    - podSelector:
+        matchLabels:
+          app: redis
+    ports:
+    - protocol: TCP
+      port: 6379
+  - to:
+    - podSelector:
+        matchLabels:
+          app: kafka
+    ports:
+    - protocol: TCP
+      port: 9092
+  - to:
+    - podSelector:
+        matchLabels:
+          app: mongodb
+    ports:
+    - protocol: TCP
+      port: 27017
+  - to:
+    - podSelector:
+        matchLabels:
+          app: elasticsearch
+    ports:
+    - protocol: TCP
+      port: 9200
+  - to:
+    - podSelector:
+        matchLabels:
+          app: influxdb
+    ports:
+    - protocol: TCP
+      port: 8086
+  - to:
+    - podSelector:
+        matchLabels:
+          app: mqtt
+    ports:
+    - protocol: TCP
+      port: 1883
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 443  # HTTPS for external APIs
+    - protocol: TCP
+      port: 80   # HTTP fallback

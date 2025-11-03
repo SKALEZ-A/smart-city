@@ -1,0 +1,894 @@
+---
+# Production Kubernetes Deployment for Smart City Traffic Optimizer
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: traffic-optimizer
+  labels:
+    name: traffic-optimizer
+    environment: production
+---
+# ConfigMaps
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: traffic-config
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+data:
+  NODE_ENV: "production"
+  LOG_LEVEL: "info"
+  METRICS_ENABLED: "true"
+  CACHE_TTL: "3600"
+  RATE_LIMIT_WINDOW: "900000"
+  RATE_LIMIT_MAX_REQUESTS: "1000"
+  DB_MAX_CONNECTIONS: "20"
+  REDIS_MAX_CONNECTIONS: "10"
+  ELASTICSEARCH_MAX_CONNECTIONS: "5"
+  INFLUXDB_MAX_CONNECTIONS: "5"
+  API_TIMEOUT: "30000"
+  CORS_ORIGIN: "https://app.smartcitytraffic.com"
+  JWT_EXPIRATION: "3600"
+  REFRESH_TOKEN_EXPIRATION: "2592000"
+  ENCRYPTION_KEY: "${ENCRYPTION_KEY}"
+  AI_MODEL_CACHE_SIZE: "1073741824"  # 1GB
+  DATA_RETENTION_DAYS: "365"
+  BACKUP_RETENTION_DAYS: "30"
+  ALERT_EMAIL_FROM: "alerts@smartcitytraffic.com"
+  ALERT_EMAIL_TO: "${ALERT_EMAIL_RECIPIENTS}"
+  SLACK_WEBHOOK_URL: "${SLACK_WEBHOOK_URL}"
+  SENTRY_DSN: "${SENTRY_DSN}"
+  NEW_RELIC_LICENSE_KEY: "${NEW_RELIC_LICENSE_KEY}"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx-config
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+data:
+  nginx.conf: |
+    user nginx;
+    worker_processes auto;
+    error_log /var/log/nginx/error.log notice;
+    pid /var/run/nginx.pid;
+
+    events {
+        worker_connections 1024;
+        use epoll;
+        multi_accept on;
+    }
+
+    http {
+        include /etc/nginx/mime.types;
+        default_type application/octet-stream;
+
+        log_format main '$remote_addr - $remote_user [$time_local] "$request" '
+                        '$status $body_bytes_sent "$http_referer" '
+                        '"$http_user_agent" "$http_x_forwarded_for" '
+                        'rt=$request_time uct="$upstream_connect_time" '
+                        'uht="$upstream_header_time" urt="$upstream_response_time"';
+
+        access_log /var/log/nginx/access.log main;
+
+        sendfile on;
+        tcp_nopush on;
+        tcp_nodelay on;
+        keepalive_timeout 65;
+        types_hash_max_size 2048;
+        client_max_body_size 100M;
+
+        # Gzip compression
+        gzip on;
+        gzip_vary on;
+        gzip_min_length 1024;
+        gzip_proxied any;
+        gzip_comp_level 6;
+        gzip_types
+            text/plain
+            text/css
+            text/xml
+            text/javascript
+            application/json
+            application/javascript
+            application/xml+rss
+            application/atom+xml
+            image/svg+xml;
+
+        # Rate limiting
+        limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;
+        limit_req_zone $binary_remote_addr zone=upload:10m rate=1r/s;
+
+        # Upstream servers
+        upstream backend {
+            least_conn;
+            server traffic-backend-0.traffic-backend.traffic-optimizer.svc.cluster.local:3001 max_fails=3 fail_timeout=30s;
+            server traffic-backend-1.traffic-backend.traffic-optimizer.svc.cluster.local:3001 max_fails=3 fail_timeout=30s;
+            server traffic-backend-2.traffic-backend.traffic-optimizer.svc.cluster.local:3001 max_fails=3 fail_timeout=30s;
+            keepalive 32;
+        }
+
+        upstream frontend {
+            least_conn;
+            server traffic-frontend-0.traffic-frontend.traffic-optimizer.svc.cluster.local:80 max_fails=3 fail_timeout=30s;
+            server traffic-frontend-1.traffic-frontend.traffic-optimizer.svc.cluster.local:80 max_fails=3 fail_timeout=30s;
+            keepalive 32;
+        }
+
+        server {
+            listen 80;
+            server_name api.smartcitytraffic.com;
+
+            # Rate limiting for API
+            limit_req zone=api burst=20 nodelay;
+
+            # Security headers
+            add_header X-Frame-Options "SAMEORIGIN" always;
+            add_header X-XSS-Protection "1; mode=block" always;
+            add_header X-Content-Type-Options "nosniff" always;
+            add_header Referrer-Policy "no-referrer-when-downgrade" always;
+            add_header Content-Security-Policy "default-src 'self' http: https: data: blob: 'unsafe-inline'" always;
+
+            # API routes
+            location /api/ {
+                proxy_pass http://backend;
+                proxy_http_version 1.1;
+                proxy_set_header Upgrade $http_upgrade;
+                proxy_set_header Connection 'upgrade';
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
+                proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+                proxy_set_header X-Forwarded-Proto $scheme;
+                proxy_cache_bypass $http_upgrade;
+                proxy_read_timeout 86400;
+                proxy_send_timeout 86400;
+            }
+
+            # Health check
+            location /health {
+                access_log off;
+                return 200 "healthy\n";
+                add_header Content-Type text/plain;
+            }
+
+            # Metrics (internal only)
+            location /metrics {
+                allow 10.0.0.0/8;
+                deny all;
+                proxy_pass http://backend/metrics;
+            }
+        }
+
+        server {
+            listen 80 default_server;
+            server_name app.smartcitytraffic.com;
+            root /usr/share/nginx/html;
+            index index.html;
+
+            # Security headers for frontend
+            add_header X-Frame-Options "SAMEORIGIN" always;
+            add_header X-XSS-Protection "1; mode=block" always;
+            add_header X-Content-Type-Options "nosniff" always;
+            add_header Referrer-Policy "no-referrer-when-downgrade" always;
+            add_header Content-Security-Policy "default-src 'self' http: https: data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self' https://api.smartcitytraffic.com wss://api.smartcitytraffic.com;" always;
+
+            # Static files with caching
+            location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
+                expires 1y;
+                add_header Cache-Control "public, immutable";
+                add_header X-Frame-Options "SAMEORIGIN" always;
+                add_header X-XSS-Protection "1; mode=block" always;
+                add_header X-Content-Type-Options "nosniff" always;
+            }
+
+            # API proxy for frontend
+            location /api/ {
+                proxy_pass http://backend;
+                proxy_http_version 1.1;
+                proxy_set_header Upgrade $http_upgrade;
+                proxy_set_header Connection 'upgrade';
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
+                proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+                proxy_set_header X-Forwarded-Proto $scheme;
+                proxy_cache_bypass $http_upgrade;
+            }
+
+            # WebSocket proxy
+            location /socket.io/ {
+                proxy_pass http://backend;
+                proxy_http_version 1.1;
+                proxy_set_header Upgrade $http_upgrade;
+                proxy_set_header Connection "upgrade";
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
+                proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+                proxy_set_header X-Forwarded-Proto $scheme;
+            }
+
+            # Main app
+            location / {
+                try_files $uri $uri/ /index.html;
+            }
+
+            # Health check
+            location /health {
+                access_log off;
+                return 200 "healthy\n";
+                add_header Content-Type text/plain;
+            }
+        }
+    }
+---
+# Secrets
+apiVersion: v1
+kind: Secret
+metadata:
+  name: traffic-secrets
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+type: Opaque
+data:
+  # Base64 encoded secrets
+  database-url: cG9zdGdyZXM6Ly90cmFmZmljX3VzZXI6dHJhZmZpY19wYXNzQHBvc3RncmVzOjU0MzIvdHJhZmZpY19kYg==  # postgresql://traffic_user:traffic_pass@postgres:5432/traffic_db
+  redis-url: cmVkaXM6Ly9yZWRpczozNzM5  # redis://redis:6379
+  jwt-secret: ${JWT_SECRET_BASE64}
+  encryption-key: ${ENCRYPTION_KEY_BASE64}
+  mapbox-token: ${MAPBOX_TOKEN_BASE64}
+  ga-id: ${GA_ID_BASE64}
+  sentry-dsn: ${SENTRY_DSN_BASE64}
+  new-relic-license: ${NEW_RELIC_LICENSE_BASE64}
+  slack-webhook: ${SLACK_WEBHOOK_BASE64}
+  aws-access-key: ${AWS_ACCESS_KEY_ID_BASE64}
+  aws-secret-key: ${AWS_SECRET_ACCESS_KEY_BASE64}
+  backup-s3-bucket: ${BACKUP_S3_BUCKET_BASE64}
+---
+# PostgreSQL StatefulSet
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+    component: database
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: traffic-optimizer
+      component: database
+  template:
+    metadata:
+      labels:
+        app: traffic-optimizer
+        component: database
+    spec:
+      containers:
+      - name: postgres
+        image: postgis/postgis:14-3.3-alpine
+        ports:
+        - containerPort: 5432
+          name: postgres
+        env:
+        - name: POSTGRES_DB
+          value: "traffic_db"
+        - name: POSTGRES_USER
+          value: "traffic_user"
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: traffic-secrets
+              key: database-password
+        - name: PGDATA
+          value: "/var/lib/postgresql/data/pgdata"
+        volumeMounts:
+        - name: postgres-storage
+          mountPath: /var/lib/postgresql/data
+        - name: postgres-config
+          mountPath: /etc/postgresql/postgresql.conf
+          subPath: postgresql.conf
+        resources:
+          limits:
+            cpu: 2000m
+            memory: 4Gi
+          requests:
+            cpu: 500m
+            memory: 1Gi
+        livenessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - traffic_user
+            - -d
+            - traffic_db
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - traffic_user
+            - -d
+            - traffic_db
+          initialDelaySeconds: 5
+          periodSeconds: 5
+  volumeClaimTemplates:
+  - metadata:
+      name: postgres-storage
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: fast-ssd
+      resources:
+        requests:
+          storage: 100Gi
+---
+# PostgreSQL Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+    component: database
+spec:
+  ports:
+  - port: 5432
+    targetPort: 5432
+  selector:
+    app: traffic-optimizer
+    component: database
+---
+# Redis Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+    component: cache
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: traffic-optimizer
+      component: cache
+  template:
+    metadata:
+      labels:
+        app: traffic-optimizer
+        component: cache
+    spec:
+      containers:
+      - name: redis
+        image: redis:7-alpine
+        ports:
+        - containerPort: 6379
+          name: redis
+        command:
+        - redis-server
+        - --maxmemory
+        - 512mb
+        - --maxmemory-policy
+        - allkeys-lru
+        - --tcp-keepalive
+        - "60"
+        - --loglevel
+        - notice
+        - --appendonly
+        - "yes"
+        - --appendfsync
+        - everysec
+        - --save
+        - "60"
+        - "1000"
+        volumeMounts:
+        - name: redis-storage
+          mountPath: /data
+        resources:
+          limits:
+            cpu: 500m
+            memory: 1Gi
+          requests:
+            cpu: 100m
+            memory: 256Mi
+        livenessProbe:
+          exec:
+            command:
+            - redis-cli
+            - ping
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          exec:
+            command:
+            - redis-cli
+            - ping
+          initialDelaySeconds: 5
+          periodSeconds: 5
+      volumes:
+      - name: redis-storage
+        persistentVolumeClaim:
+          claimName: redis-pvc
+---
+# Redis Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+    component: cache
+spec:
+  ports:
+  - port: 6379
+    targetPort: 6379
+  selector:
+    app: traffic-optimizer
+    component: cache
+---
+# Backend Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic-backend
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+    component: backend
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: traffic-optimizer
+      component: backend
+  template:
+    metadata:
+      labels:
+        app: traffic-optimizer
+        component: backend
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3001"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+      - name: backend
+        image: smartcity/traffic-backend:latest
+        ports:
+        - containerPort: 3001
+          name: http
+        env:
+        - name: NODE_ENV
+          valueFrom:
+            configMapKeyRef:
+              name: traffic-config
+              key: NODE_ENV
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: traffic-secrets
+              key: database-url
+        - name: REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: traffic-secrets
+              key: redis-url
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: traffic-secrets
+              key: jwt-secret
+        - name: ENCRYPTION_KEY
+          valueFrom:
+            secretKeyRef:
+              name: traffic-secrets
+              key: encryption-key
+        envFrom:
+        - configMapRef:
+            name: traffic-config
+        volumeMounts:
+        - name: uploads
+          mountPath: /app/uploads
+        - name: logs
+          mountPath: /app/logs
+        - name: cache
+          mountPath: /app/cache
+        resources:
+          limits:
+            cpu: 1000m
+            memory: 2Gi
+          requests:
+            cpu: 500m
+            memory: 1Gi
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 3001
+          initialDelaySeconds: 60
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 3001
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 3
+        lifecycle:
+          preStop:
+            exec:
+              command: ["/bin/sh", "-c", "sleep 15"]
+      volumes:
+      - name: uploads
+        persistentVolumeClaim:
+          claimName: uploads-pvc
+      - name: logs
+        emptyDir: {}
+      - name: cache
+        emptyDir: {}
+---
+# Backend Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: traffic-backend
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+    component: backend
+spec:
+  type: ClusterIP
+  ports:
+  - port: 3001
+    targetPort: 3001
+    name: http
+  selector:
+    app: traffic-optimizer
+    component: backend
+---
+# Frontend Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic-frontend
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+    component: frontend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: traffic-optimizer
+      component: frontend
+  template:
+    metadata:
+      labels:
+        app: traffic-optimizer
+        component: frontend
+    spec:
+      containers:
+      - name: frontend
+        image: smartcity/traffic-frontend:latest
+        ports:
+        - containerPort: 80
+          name: http
+        env:
+        - name: REACT_APP_API_URL
+          value: "https://api.smartcitytraffic.com"
+        - name: REACT_APP_MAPBOX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: traffic-secrets
+              key: mapbox-token
+        - name: REACT_APP_GOOGLE_ANALYTICS_ID
+          valueFrom:
+            secretKeyRef:
+              name: traffic-secrets
+              key: ga-id
+        - name: REACT_APP_SENTRY_DSN
+          valueFrom:
+            secretKeyRef:
+              name: traffic-secrets
+              key: sentry-dsn
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 80
+          initialDelaySeconds: 30
+          periodSeconds: 30
+          timeoutSeconds: 5
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 80
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 3
+---
+# Frontend Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: traffic-frontend
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+    component: frontend
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 80
+    name: http
+  selector:
+    app: traffic-optimizer
+    component: frontend
+---
+# API Gateway/Ingress Controller
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: traffic-ingress
+  namespace: traffic-optimizer
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/rate-limit: "10"
+    nginx.ingress.kubernetes.io/rate-limit-window: "1m"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+spec:
+  ingressClassName: nginx
+  tls:
+  - hosts:
+    - api.smartcitytraffic.com
+    - app.smartcitytraffic.com
+    secretName: traffic-tls
+  rules:
+  - host: api.smartcitytraffic.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: traffic-backend
+            port:
+              number: 3001
+  - host: app.smartcitytraffic.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: traffic-frontend
+            port:
+              number: 80
+---
+# Horizontal Pod Autoscaler for Backend
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: traffic-backend-hpa
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+    component: backend
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: traffic-backend
+  minReplicas: 3
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+      - type: Percent
+        value: 50
+        periodSeconds: 60
+      - type: Pods
+        value: 1
+        periodSeconds: 60
+      selectPolicy: Min
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+      - type: Percent
+        value: 100
+        periodSeconds: 60
+      - type: Pods
+        value: 2
+        periodSeconds: 60
+      selectPolicy: Max
+---
+# Persistent Volume Claims
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: uploads-pvc
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: standard
+  resources:
+    requests:
+      storage: 50Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: redis-pvc
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: fast-ssd
+  resources:
+    requests:
+      storage: 10Gi
+---
+# Network Policies
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: traffic-backend-policy
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+spec:
+  podSelector:
+    matchLabels:
+      component: backend
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          component: frontend
+    - podSelector:
+        matchLabels:
+          component: api-gateway
+    ports:
+    - protocol: TCP
+      port: 3001
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          component: database
+    ports:
+    - protocol: TCP
+      port: 5432
+  - to:
+    - podSelector:
+        matchLabels:
+          component: cache
+    ports:
+    - protocol: TCP
+      port: 6379
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 53
+    - protocol: UDP
+      port: 53
+---
+# Pod Disruption Budget
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: traffic-backend-pdb
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: traffic-optimizer
+      component: backend
+---
+# Resource Quotas
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: traffic-resource-quota
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+spec:
+  hard:
+    requests.cpu: "4"
+    requests.memory: 8Gi
+    limits.cpu: "8"
+    limits.memory: 16Gi
+    persistentvolumeclaims: "5"
+    pods: "20"
+    services: "10"
+    secrets: "10"
+    configmaps: "10"
+---
+# Service Accounts
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: traffic-backend-sa
+  namespace: traffic-optimizer
+  labels:
+    app: traffic-optimizer
+---
+# Cluster Role for Backend
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: traffic-backend-role
+  labels:
+    app: traffic-optimizer
+rules:
+- apiGroups: [""]
+  resources: ["pods", "services", "endpoints", "configmaps", "secrets"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["apps"]
+  resources: ["deployments", "replicasets", "statefulsets"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["ingresses", "networkpolicies"]
+  verbs: ["get", "list", "watch"]
+---
+# Cluster Role Binding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: traffic-backend-binding
+  labels:
+    app: traffic-optimizer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: traffic-backend-role
+subjects:
+- kind: ServiceAccount
+  name: traffic-backend-sa
+  namespace: traffic-optimizer

@@ -1,0 +1,1060 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic-api
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-api
+    component: backend
+    version: v1.0.0
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: traffic-api
+  template:
+    metadata:
+      labels:
+        app: traffic-api
+        component: backend
+        version: v1.0.0
+    spec:
+      containers:
+      - name: api
+        image: smartcity/traffic-api:v1.0.0
+        ports:
+        - containerPort: 3000
+          name: http
+        - containerPort: 9229
+          name: debug
+        envFrom:
+        - configMapRef:
+            name: app-config
+        - secretRef:
+            name: app-secrets
+        env:
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        resources:
+          requests:
+            cpu: 500m
+            memory: 1Gi
+          limits:
+            cpu: 2000m
+            memory: 4Gi
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 3000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 3000
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        volumeMounts:
+        - name: logs
+          mountPath: /app/logs
+        - name: models
+          mountPath: /app/models
+      volumes:
+      - name: logs
+        emptyDir: {}
+      - name: models
+        persistentVolumeClaim:
+          claimName: models-pvc
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        fsGroup: 1001
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app
+                  operator: In
+                  values:
+                  - traffic-api
+              topologyKey: kubernetes.io/hostname
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: traffic-api
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-api
+    component: backend
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 3000
+    protocol: TCP
+    name: http
+  - port: 9229
+    targetPort: 9229
+    protocol: TCP
+    name: debug
+  selector:
+    app: traffic-api
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic-ai-engine
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-ai-engine
+    component: ai
+    version: v1.0.0
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: traffic-ai-engine
+  template:
+    metadata:
+      labels:
+        app: traffic-ai-engine
+        component: ai
+        version: v1.0.0
+    spec:
+      containers:
+      - name: ai-engine
+        image: smartcity/traffic-ai-engine:v1.0.0
+        ports:
+        - containerPort: 8000
+          name: http
+        - containerPort: 8001
+          name: metrics
+        envFrom:
+        - configMapRef:
+            name: app-config
+        - secretRef:
+            name: app-secrets
+        env:
+        - name: CUDA_VISIBLE_DEVICES
+          value: "0,1"
+        - name: MODEL_CACHE_SIZE
+          value: "4GB"
+        - name: TRAINING_WORKERS
+          value: "2"
+        resources:
+          requests:
+            cpu: 2000m
+            memory: 8Gi
+            nvidia.com/gpu: 1
+          limits:
+            cpu: 4000m
+            memory: 16Gi
+            nvidia.com/gpu: 1
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 60
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 3
+        volumeMounts:
+        - name: models
+          mountPath: /app/models
+        - name: training-data
+          mountPath: /app/data
+      volumes:
+      - name: models
+        persistentVolumeClaim:
+          claimName: models-pvc
+      - name: training-data
+        persistentVolumeClaim:
+          claimName: training-data-pvc
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: nvidia.com/gpu.present
+                operator: In
+                values:
+                - "true"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: traffic-ai-engine
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-ai-engine
+    component: ai
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 8000
+    protocol: TCP
+    name: http
+  - port: 8001
+    targetPort: 8001
+    protocol: TCP
+    name: metrics
+  selector:
+    app: traffic-ai-engine
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic-data-processor
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-data-processor
+    component: data
+    version: v1.0.0
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: traffic-data-processor
+  template:
+    metadata:
+      labels:
+        app: traffic-data-processor
+        component: data
+        version: v1.0.0
+    spec:
+      containers:
+      - name: data-processor
+        image: smartcity/traffic-data-processor:v1.0.0
+        ports:
+        - containerPort: 5000
+          name: http
+        envFrom:
+        - configMapRef:
+            name: app-config
+        - secretRef:
+            name: app-secrets
+        resources:
+          requests:
+            cpu: 1000m
+            memory: 2Gi
+          limits:
+            cpu: 2000m
+            memory: 4Gi
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 5000
+          initialDelaySeconds: 30
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 5000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+        volumeMounts:
+        - name: data-cache
+          mountPath: /app/cache
+      volumes:
+      - name: data-cache
+        emptyDir: {}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: traffic-data-processor
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-data-processor
+    component: data
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 5000
+    protocol: TCP
+    name: http
+  selector:
+    app: traffic-data-processor
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic-iot-simulator
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-iot-simulator
+    component: iot
+    version: v1.0.0
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: traffic-iot-simulator
+  template:
+    metadata:
+      labels:
+        app: traffic-iot-simulator
+        component: iot
+        version: v1.0.0
+    spec:
+      containers:
+      - name: iot-simulator
+        image: smartcity/traffic-iot-simulator:v1.0.0
+        ports:
+        - containerPort: 4000
+          name: http
+        envFrom:
+        - configMapRef:
+            name: app-config
+        - secretRef:
+            name: app-secrets
+        resources:
+          requests:
+            cpu: 500m
+            memory: 1Gi
+          limits:
+            cpu: 1000m
+            memory: 2Gi
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 4000
+          initialDelaySeconds: 30
+          periodSeconds: 20
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 4000
+          initialDelaySeconds: 10
+          periodSeconds: 15
+          timeoutSeconds: 3
+          failureThreshold: 3
+        volumeMounts:
+        - name: sensor-data
+          mountPath: /app/sensor-data
+      volumes:
+      - name: sensor-data
+        emptyDir: {}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: traffic-iot-simulator
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-iot-simulator
+    component: iot
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 4000
+    protocol: TCP
+    name: http
+  selector:
+    app: traffic-iot-simulator
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: traffic-postgres
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-postgres
+    component: database
+spec:
+  serviceName: traffic-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: traffic-postgres
+  template:
+    metadata:
+      labels:
+        app: traffic-postgres
+        component: database
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:15-alpine
+        ports:
+        - containerPort: 5432
+          name: postgres
+        env:
+        - name: POSTGRES_DB
+          value: smart_city_prod
+        - name: POSTGRES_USER
+          value: traffic_user
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: app-secrets
+              key: database-password
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        resources:
+          requests:
+            cpu: 1000m
+            memory: 2Gi
+          limits:
+            cpu: 2000m
+            memory: 4Gi
+        livenessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - traffic_user
+            - -d
+            - smart_city_prod
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 6
+        readinessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - traffic_user
+            - -d
+            - smart_city_prod
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        volumeMounts:
+        - name: postgres-data
+          mountPath: /var/lib/postgresql/data
+        - name: postgres-init
+          mountPath: /docker-entrypoint-initdb.d
+      volumes:
+      - name: postgres-data
+        persistentVolumeClaim:
+          claimName: postgres-pvc
+      - name: postgres-init
+        configMap:
+          name: postgres-init-config
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        fsGroup: 999
+  volumeClaimTemplates:
+  - metadata:
+      name: postgres-data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      resources:
+        requests:
+          storage: 100Gi
+      storageClassName: fast-ssd
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: traffic-postgres
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-postgres
+    component: database
+spec:
+  type: ClusterIP
+  ports:
+  - port: 5432
+    targetPort: 5432
+    protocol: TCP
+    name: postgres
+  selector:
+    app: traffic-postgres
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic-redis
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-redis
+    component: cache
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: traffic-redis
+  template:
+    metadata:
+      labels:
+        app: traffic-redis
+        component: cache
+    spec:
+      containers:
+      - name: redis
+        image: redis:7-alpine
+        ports:
+        - containerPort: 6379
+          name: redis
+        command:
+        - redis-server
+        - --appendonly
+        - yes
+        - --maxmemory
+        - 2gb
+        - --maxmemory-policy
+        - allkeys-lru
+        resources:
+          requests:
+            cpu: 500m
+            memory: 1Gi
+          limits:
+            cpu: 1000m
+            memory: 2Gi
+        livenessProbe:
+          tcpSocket:
+            port: 6379
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 6
+        readinessProbe:
+          tcpSocket:
+            port: 6379
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        volumeMounts:
+        - name: redis-data
+          mountPath: /data
+      volumes:
+      - name: redis-data
+        persistentVolumeClaim:
+          claimName: redis-pvc
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: traffic-redis
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-redis
+    component: cache
+spec:
+  type: ClusterIP
+  ports:
+  - port: 6379
+    targetPort: 6379
+    protocol: TCP
+    name: redis
+  selector:
+    app: traffic-redis
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: traffic-kafka
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-kafka
+    component: messaging
+spec:
+  serviceName: traffic-kafka
+  replicas: 3
+  selector:
+    matchLabels:
+      app: traffic-kafka
+  template:
+    metadata:
+      labels:
+        app: traffic-kafka
+        component: messaging
+    spec:
+      containers:
+      - name: kafka
+        image: confluentinc/cp-kafka:7.3.0
+        ports:
+        - containerPort: 9092
+          name: kafka
+        - containerPort: 9093
+          name: kafka-internal
+        env:
+        - name: KAFKA_BROKER_ID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: KAFKA_ZOOKEEPER_CONNECT
+          value: traffic-zookeeper:2181
+        - name: KAFKA_LISTENERS
+          value: INTERNAL://:9093,EXTERNAL://:9092
+        - name: KAFKA_ADVERTISED_LISTENERS
+          value: INTERNAL://traffic-kafka-$(KAFKA_BROKER_ID).traffic-kafka.smart-city-traffic.svc.cluster.local:9093,EXTERNAL://traffic-kafka-$(KAFKA_BROKER_ID).traffic-kafka.smart-city-traffic.svc.cluster.local:9092
+        - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+          value: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+        - name: KAFKA_INTER_BROKER_LISTENER_NAME
+          value: INTERNAL
+        - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+          value: "3"
+        - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+          value: "2"
+        - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+          value: "3"
+        resources:
+          requests:
+            cpu: 1000m
+            memory: 2Gi
+          limits:
+            cpu: 2000m
+            memory: 4Gi
+        livenessProbe:
+          exec:
+            command:
+            - kafka-broker-api-versions
+            - --bootstrap-server
+            - localhost:9093
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command:
+            - kafka-cluster
+            - cluster-id
+            - --bootstrap-server
+            - localhost:9093
+          initialDelaySeconds: 15
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        volumeMounts:
+        - name: kafka-data
+          mountPath: /var/lib/kafka/data
+      volumes:
+      - name: kafka-data
+        persistentVolumeClaim:
+          claimName: kafka-pvc
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+  volumeClaimTemplates:
+  - metadata:
+      name: kafka-data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      resources:
+        requests:
+          storage: 50Gi
+      storageClassName: fast-ssd
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: traffic-kafka
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-kafka
+    component: messaging
+spec:
+  type: ClusterIP
+  ports:
+  - port: 9092
+    targetPort: 9092
+    protocol: TCP
+    name: kafka-external
+  selector:
+    app: traffic-kafka
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic-zookeeper
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-zookeeper
+    component: coordination
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: traffic-zookeeper
+  template:
+    metadata:
+      labels:
+        app: traffic-zookeeper
+        component: coordination
+    spec:
+      containers:
+      - name: zookeeper
+        image: confluentinc/cp-zookeeper:7.3.0
+        ports:
+        - containerPort: 2181
+          name: zookeeper
+        env:
+        - name: ZOOKEEPER_CLIENT_PORT
+          value: "2181"
+        - name: ZOOKEEPER_TICK_TIME
+          value: "2000"
+        - name: ZOOKEEPER_INIT_LIMIT
+          value: "5"
+        - name: ZOOKEEPER_SYNC_LIMIT
+          value: "2"
+        resources:
+          requests:
+            cpu: 500m
+            memory: 1Gi
+          limits:
+            cpu: 1000m
+            memory: 2Gi
+        livenessProbe:
+          exec:
+            command:
+            - nc
+            - -z
+            - localhost
+            - "2181"
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 6
+        readinessProbe:
+          exec:
+            command:
+            - nc
+            - -z
+            - localhost
+            - "2181"
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        volumeMounts:
+        - name: zookeeper-data
+          mountPath: /var/lib/zookeeper/data
+        - name: zookeeper-logs
+          mountPath: /var/lib/zookeeper/log
+      volumes:
+      - name: zookeeper-data
+        emptyDir: {}
+      - name: zookeeper-logs
+        emptyDir: {}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: traffic-zookeeper
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-zookeeper
+    component: coordination
+spec:
+  type: ClusterIP
+  ports:
+  - port: 2181
+    targetPort: 2181
+    protocol: TCP
+    name: zookeeper
+  selector:
+    app: traffic-zookeeper
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traffic-frontend
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-frontend
+    component: frontend
+    version: v1.0.0
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: traffic-frontend
+  template:
+    metadata:
+      labels:
+        app: traffic-frontend
+        component: frontend
+        version: v1.0.0
+    spec:
+      containers:
+      - name: frontend
+        image: smartcity/traffic-frontend:v1.0.0
+        ports:
+        - containerPort: 80
+          name: http
+        env:
+        - name: REACT_APP_API_URL
+          value: "http://traffic-api.smart-city-traffic.svc.cluster.local"
+        - name: REACT_APP_WS_URL
+          value: "ws://traffic-api.smart-city-traffic.svc.cluster.local"
+        - name: REACT_APP_MAPBOX_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: app-secrets
+              key: mapbox-token
+        resources:
+          requests:
+            cpu: 200m
+            memory: 512Mi
+          limits:
+            cpu: 500m
+            memory: 1Gi
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 80
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 80
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: traffic-frontend
+  namespace: smart-city-traffic
+  labels:
+    app: traffic-frontend
+    component: frontend
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 80
+    protocol: TCP
+    name: http
+  selector:
+    app: traffic-frontend
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: traffic-ingress
+  namespace: smart-city-traffic
+  annotations:
+    kubernetes.io/ingress.class: "nginx"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/rate-limit: "100"
+    nginx.ingress.kubernetes.io/rate-limit-window: "1m"
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+spec:
+  tls:
+  - hosts:
+    - api.smartcitytraffic.com
+    - app.smartcitytraffic.com
+    secretName: smart-city-tls
+  rules:
+  - host: api.smartcitytraffic.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: traffic-api
+            port:
+              number: 80
+  - host: app.smartcitytraffic.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: traffic-frontend
+            port:
+              number: 80
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: models-pvc
+  namespace: smart-city-traffic
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 100Gi
+  storageClassName: fast-ssd
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: training-data-pvc
+  namespace: smart-city-traffic
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 500Gi
+  storageClassName: fast-ssd
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-pvc
+  namespace: smart-city-traffic
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Gi
+  storageClassName: fast-ssd
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: redis-pvc
+  namespace: smart-city-traffic
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi
+  storageClassName: fast-ssd
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kafka-pvc
+  namespace: smart-city-traffic
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 50Gi
+  storageClassName: fast-ssd
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init-config
+  namespace: smart-city-traffic
+data:
+  01-init.sql: |
+    CREATE EXTENSION IF NOT EXISTS postgis;
+    CREATE EXTENSION IF NOT EXISTS timescaledb;
+
+    -- Create database schema
+    CREATE TABLE IF NOT EXISTS intersections (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        name VARCHAR(255) NOT NULL,
+        location GEOGRAPHY(POINT, 4326) NOT NULL,
+        status VARCHAR(50) DEFAULT 'active',
+        traffic_light_count INTEGER DEFAULT 0,
+        camera_count INTEGER DEFAULT 0,
+        sensor_count INTEGER DEFAULT 0,
+        cycle_time_seconds INTEGER DEFAULT 120,
+        last_optimized_at TIMESTAMP WITH TIME ZONE,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS traffic_data (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        intersection_id UUID REFERENCES intersections(id) ON DELETE CASCADE,
+        timestamp TIMESTAMP WITH TIME ZONE NOT NULL,
+        vehicle_count INTEGER NOT NULL,
+        average_speed DECIMAL(5,2) NOT NULL,
+        congestion_level VARCHAR(20) NOT NULL,
+        queue_length INTEGER DEFAULT 0,
+        travel_time INTEGER NOT NULL,
+        weather_condition VARCHAR(50),
+        visibility INTEGER,
+        temperature DECIMAL(4,1),
+        humidity DECIMAL(4,1),
+        wind_speed DECIMAL(4,1),
+        precipitation DECIMAL(4,1),
+        vehicle_types JSONB,
+        lane_data JSONB,
+        incident_detected BOOLEAN DEFAULT FALSE,
+        incident_type VARCHAR(50),
+        emergency_vehicles JSONB,
+        air_quality_data JSONB,
+        noise_level DECIMAL(5,1),
+        energy_consumption DECIMAL(8,2),
+        carbon_emissions DECIMAL(8,2),
+        predictive_data JSONB,
+        metadata JSONB,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_traffic_data_intersection_timestamp ON traffic_data (intersection_id, timestamp DESC);
+    CREATE INDEX IF NOT EXISTS idx_traffic_data_timestamp ON traffic_data (timestamp DESC);
+    CREATE INDEX IF NOT EXISTS idx_traffic_data_congestion ON traffic_data (congestion_level);
+
+    -- Convert to hypertable for time-series optimization
+    SELECT create_hypertable('traffic_data', 'timestamp', if_not_exists => TRUE);
+
+    -- Create indexes for common queries
+    CREATE INDEX IF NOT EXISTS idx_intersections_location ON intersections USING GIST (location);
+    CREATE INDEX IF NOT EXISTS idx_intersections_status ON intersections (status);

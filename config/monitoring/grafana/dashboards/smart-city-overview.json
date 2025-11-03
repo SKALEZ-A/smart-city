@@ -1,0 +1,520 @@
+{
+  "dashboard": {
+    "id": null,
+    "title": "Smart City Traffic Optimizer - Overview",
+    "tags": ["smart-city", "traffic", "overview"],
+    "timezone": "browser",
+    "panels": [
+      {
+        "id": 1,
+        "title": "System Health Status",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "up{job=\"smart-city-backend\"}",
+            "legendFormat": "Backend"
+          },
+          {
+            "expr": "up{job=\"smart-city-frontend\"}",
+            "legendFormat": "Frontend"
+          },
+          {
+            "expr": "up{job=\"smart-city-ai-engine\"}",
+            "legendFormat": "AI Engine"
+          },
+          {
+            "expr": "up{job=\"smart-city-data-processor\"}",
+            "legendFormat": "Data Processor"
+          },
+          {
+            "expr": "up{job=\"smart-city-iot-simulator\"}",
+            "legendFormat": "IoT Simulator"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "mappings": [
+              {
+                "options": {
+                  "0": {
+                    "text": "DOWN",
+                    "color": "red"
+                  },
+                  "1": {
+                    "text": "UP",
+                    "color": "green"
+                  }
+                },
+                "type": "value"
+              }
+            ]
+          }
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 0
+        }
+      },
+      {
+        "id": 2,
+        "title": "Active Traffic Incidents",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "traffic_incidents_active_total",
+            "legendFormat": "Active Incidents"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "thresholds"
+            },
+            "mappings": [],
+            "thresholds": {
+              "mode": "absolute",
+              "steps": [
+                {
+                  "color": "green",
+                  "value": null
+                },
+                {
+                  "color": "red",
+                  "value": 80
+                }
+              ]
+            }
+          }
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 0
+        }
+      },
+      {
+        "id": 3,
+        "title": "Traffic Flow Overview",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "rate(traffic_vehicle_count_total[5m])",
+            "legendFormat": "Vehicle Count"
+          },
+          {
+            "expr": "rate(traffic_average_speed_kmh[5m])",
+            "legendFormat": "Average Speed (km/h)"
+          }
+        ],
+        "gridPos": {
+          "h": 8,
+          "w": 24,
+          "x": 0,
+          "y": 8
+        }
+      },
+      {
+        "id": 4,
+        "title": "Congestion Levels by Intersection",
+        "type": "table",
+        "targets": [
+          {
+            "expr": "traffic_congestion_level{intersection_id=~\".+\"}",
+            "legendFormat": "{{ intersection_id }}"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "thresholds"
+            },
+            "mappings": [],
+            "thresholds": {
+              "mode": "absolute",
+              "steps": [
+                {
+                  "color": "green",
+                  "value": null
+                },
+                {
+                  "color": "yellow",
+                  "value": 25
+                },
+                {
+                  "color": "orange",
+                  "value": 50
+                },
+                {
+                  "color": "red",
+                  "value": 75
+                }
+              ]
+            }
+          }
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 16
+        }
+      },
+      {
+        "id": 5,
+        "title": "Prediction Accuracy",
+        "type": "gauge",
+        "targets": [
+          {
+            "expr": "prediction_accuracy_percentage",
+            "legendFormat": "Accuracy"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "min": 0,
+            "max": 100,
+            "color": {
+              "mode": "thresholds"
+            },
+            "thresholds": {
+              "mode": "absolute",
+              "steps": [
+                {
+                  "color": "red",
+                  "value": null
+                },
+                {
+                  "color": "yellow",
+                  "value": 70
+                },
+                {
+                  "color": "green",
+                  "value": 85
+                }
+              ]
+            }
+          }
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 16
+        }
+      },
+      {
+        "id": 6,
+        "title": "API Response Times",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "histogram_quantile(0.95, rate(http_request_duration_seconds_bucket{job=\"smart-city-backend\"}[5m]))",
+            "legendFormat": "95th percentile"
+          },
+          {
+            "expr": "histogram_quantile(0.50, rate(http_request_duration_seconds_bucket{job=\"smart-city-backend\"}[5m]))",
+            "legendFormat": "50th percentile"
+          }
+        ],
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 24
+        }
+      },
+      {
+        "id": 7,
+        "title": "System Resource Usage",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "100 - (avg by(instance) (irate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)",
+            "legendFormat": "CPU Usage %"
+          },
+          {
+            "expr": "(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100",
+            "legendFormat": "Memory Usage %"
+          }
+        ],
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 24
+        }
+      },
+      {
+        "id": 8,
+        "title": "Traffic Data Ingestion Rate",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "rate(traffic_data_ingested_total[5m])",
+            "legendFormat": "Records/second"
+          }
+        ],
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 32
+        }
+      },
+      {
+        "id": 9,
+        "title": "IoT Device Status",
+        "type": "table",
+        "targets": [
+          {
+            "expr": "iot_device_status{status=~\"online|offline\"}",
+            "legendFormat": "{{ device_id }}"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "thresholds"
+            },
+            "mappings": [
+              {
+                "options": {
+                  "online": {
+                    "text": "ONLINE",
+                    "color": "green"
+                  },
+                  "offline": {
+                    "text": "OFFLINE",
+                    "color": "red"
+                  }
+                },
+                "type": "value"
+              }
+            ]
+          }
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 32
+        }
+      },
+      {
+        "id": 10,
+        "title": "Database Performance",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "rate(postgresql_bgwriter_buffers_backend_fsync_total[5m])",
+            "legendFormat": "Backend fsync"
+          },
+          {
+            "expr": "rate(postgresql_bgwriter_buffers_checkpoint_total[5m])",
+            "legendFormat": "Checkpoint buffers"
+          },
+          {
+            "expr": "postgresql_bgwriter_maxwritten_clean",
+            "legendFormat": "Max written clean"
+          }
+        ],
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 40
+        }
+      },
+      {
+        "id": 11,
+        "title": "Cache Hit Rate",
+        "type": "gauge",
+        "targets": [
+          {
+            "expr": "redis_keyspace_hits_total / (redis_keyspace_hits_total + redis_keyspace_misses_total) * 100",
+            "legendFormat": "Redis Cache Hit Rate"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "min": 0,
+            "max": 100,
+            "color": {
+              "mode": "thresholds"
+            },
+            "thresholds": {
+              "mode": "absolute",
+              "steps": [
+                {
+                  "color": "red",
+                  "value": null
+                },
+                {
+                  "color": "yellow",
+                  "value": 80
+                },
+                {
+                  "color": "green",
+                  "value": 95
+                }
+              ]
+            }
+          }
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 40
+        }
+      },
+      {
+        "id": 12,
+        "title": "Environmental Metrics",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "traffic_air_quality_aqi",
+            "legendFormat": "AQI"
+          },
+          {
+            "expr": "traffic_noise_level_db",
+            "legendFormat": "Noise Level (dB)"
+          }
+        ],
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 48
+        }
+      },
+      {
+        "id": 13,
+        "title": "Energy Consumption",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "traffic_energy_consumption_kwh",
+            "legendFormat": "Energy (kWh)"
+          },
+          {
+            "expr": "traffic_carbon_emissions_kg",
+            "legendFormat": "Carbon Emissions (kg)"
+          }
+        ],
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 48
+        }
+      },
+      {
+        "id": 14,
+        "title": "Optimization Impact",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "traffic_signal_optimizations_total",
+            "legendFormat": "Signal Optimizations"
+          },
+          {
+            "expr": "traffic_route_optimizations_total",
+            "legendFormat": "Route Optimizations"
+          }
+        ],
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 56
+        }
+      },
+      {
+        "id": 15,
+        "title": "User Activity",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "rate(http_requests_total{job=\"smart-city-frontend\"}[5m])",
+            "legendFormat": "Frontend Requests"
+          },
+          {
+            "expr": "rate(http_requests_total{job=\"smart-city-backend\"}[5m])",
+            "legendFormat": "API Requests"
+          }
+        ],
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 56
+        }
+      }
+    ],
+    "time": {
+      "from": "now-1h",
+      "to": "now"
+    },
+    "timepicker": {
+      "refresh_intervals": [
+        "5s",
+        "10s",
+        "30s",
+        "1m",
+        "5m",
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "1d"
+      ]
+    },
+    "templating": {
+      "list": [
+        {
+          "current": {
+            "selected": false,
+            "text": "All",
+            "value": "$__all"
+          },
+          "datasource": "Prometheus",
+          "definition": "label_values(intersection_id)",
+          "hide": 0,
+          "includeAll": true,
+          "label": "Intersection",
+          "multi": true,
+          "name": "intersection",
+          "options": [],
+          "query": "label_values(intersection_id)",
+          "refresh": 1,
+          "regex": "",
+          "skipUrlSync": false,
+          "sort": 0,
+          "type": "query"
+        }
+      ]
+    },
+    "annotations": {
+      "list": [
+        {
+          "builtIn": 1,
+          "datasource": "-- Grafana --",
+          "enable": true,
+          "hide": true,
+          "iconColor": "rgba(0, 211, 255, 1)",
+          "name": "Annotations & Alerts",
+          "type": "dashboard"
+        }
+      ]
+    },
+    "refresh": "30s",
+    "schemaVersion": 27,
+    "version": 0,
+    "links": []
+  }
+}

@@ -1,0 +1,147 @@
+---
+# NGINX role tasks for Smart City Traffic Optimizer
+# This role handles NGINX installation and configuration as a reverse proxy
+
+- name: Install NGINX
+  package:
+    name: nginx
+    state: present
+
+- name: Start and enable NGINX service
+  service:
+    name: nginx
+    state: started
+    enabled: true
+
+- name: Remove default NGINX site
+  file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: reload nginx
+
+- name: Create NGINX configuration directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - /etc/nginx/sites-available
+    - /etc/nginx/sites-enabled
+    - /etc/nginx/ssl
+    - /etc/nginx/conf.d
+    - /var/log/nginx/smart-city
+
+- name: Configure NGINX main configuration
+  template:
+    src: nginx.conf.j2
+    dest: /etc/nginx/nginx.conf
+    mode: '0644'
+    validate: nginx -t -c %s
+  notify: reload nginx
+
+- name: Configure backend site
+  template:
+    src: backend-site.conf.j2
+    dest: /etc/nginx/sites-available/smart-city-backend
+    mode: '0644'
+  notify: reload nginx
+
+- name: Enable backend site
+  file:
+    src: /etc/nginx/sites-available/smart-city-backend
+    dest: /etc/nginx/sites-enabled/smart-city-backend
+    state: link
+  notify: reload nginx
+
+- name: Configure frontend site
+  template:
+    src: frontend-site.conf.j2
+    dest: /etc/nginx/sites-available/smart-city-frontend
+    mode: '0644'
+  notify: reload nginx
+
+- name: Enable frontend site
+  file:
+    src: /etc/nginx/sites-available/smart-city-frontend
+    dest: /etc/nginx/sites-enabled/smart-city-frontend
+    state: link
+  notify: reload nginx
+
+- name: Configure API gateway
+  template:
+    src: api-gateway.conf.j2
+    dest: /etc/nginx/sites-available/smart-city-api
+    mode: '0644'
+  notify: reload nginx
+
+- name: Enable API gateway
+  file:
+    src: /etc/nginx/sites-available/smart-city-api
+    dest: /etc/nginx/sites-enabled/smart-city-api
+    state: link
+  notify: reload nginx
+
+- name: Configure SSL/TLS
+  include_tasks: ssl.yml
+  when: enable_ssl | default(false)
+
+- name: Configure rate limiting
+  template:
+    src: rate-limiting.conf.j2
+    dest: /etc/nginx/conf.d/rate-limiting.conf
+    mode: '0644'
+  notify: reload nginx
+
+- name: Configure security headers
+  template:
+    src: security-headers.conf.j2
+    dest: /etc/nginx/conf.d/security-headers.conf
+    mode: '0644'
+  notify: reload nginx
+
+- name: Configure caching
+  template:
+    src: caching.conf.j2
+    dest: /etc/nginx/conf.d/caching.conf
+    mode: '0644'
+  notify: reload nginx
+
+- name: Configure compression
+  template:
+    src: compression.conf.j2
+    dest: /etc/nginx/conf.d/compression.conf
+    mode: '0644'
+  notify: reload nginx
+
+- name: Configure upstream servers
+  template:
+    src: upstreams.conf.j2
+    dest: /etc/nginx/conf.d/upstreams.conf
+    mode: '0644'
+  notify: reload nginx
+
+- name: Configure monitoring endpoint
+  template:
+    src: monitoring.conf.j2
+    dest: /etc/nginx/sites-available/smart-city-monitoring
+    mode: '0644'
+  notify: reload nginx
+
+- name: Enable monitoring endpoint
+  file:
+    src: /etc/nginx/sites-available/smart-city-monitoring
+    dest: /etc/nginx/sites-enabled/smart-city-monitoring
+    state: link
+  notify: reload nginx
+
+- name: Configure log aggregation
+  include_tasks: logging.yml
+  when: enable_log_aggregation | default(true)
+
+- name: Configure NGINX monitoring
+  include_tasks: monitoring.yml
+  when: enable_nginx_monitoring | default(true)
+
+- name: Setup NGINX backup
+  include_tasks: backup.yml
+  when: enable_nginx_backup | default(false)

@@ -1,0 +1,663 @@
+import { Request, Response, NextFunction } from 'express';
+import { IoTDevice, IIoTDevice } from '../models/IoTDevice';
+import { TrafficData } from '../models/TrafficData';
+import { AuthenticatedRequest } from '../middleware/auth';
+import { asyncHandler } from '../middleware/errorHandler';
+import { publishToKafka } from '../services/kafkaService';
+import { sendIoTCommand } from '../services/iotService';
+import { cacheGet, cacheSet, cacheDelete } from '../services/cacheService';
+import logger from '../utils/logger';
+
+export const getIoTDevices = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const {
+    type,
+    status,
+    zone,
+    operational,
+    limit = 50,
+    offset = 0
+  } = req.query;
+
+  const query: any = {};
+
+  if (type) query.type = type;
+  if (status) query['connectivity.connectionStatus'] = status;
+  if (zone) query['location.zone'] = zone;
+  if (operational !== undefined) query['status.operational'] = operational === 'true';
+
+  const devices = await IoTDevice.find(query)
+    .sort({ 'connectivity.lastConnected': -1 })
+    .limit(parseInt(limit as string))
+    .skip(parseInt(offset as string));
+
+  const total = await IoTDevice.countDocuments(query);
+
+  res.json({
+    success: true,
+    data: devices,
+    pagination: {
+      total,
+      limit: parseInt(limit as string),
+      offset: parseInt(offset as string),
+      hasMore: (parseInt(offset as string) + parseInt(limit as string)) < total
+    }
+  });
+});
+
+export const getIoTDeviceById = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { id } = req.params;
+
+  const device = await IoTDevice.findOne({ deviceId: id });
+
+  if (!device) {
+    return res.status(404).json({
+      success: false,
+      message: 'IoT device not found',
+      code: 'DEVICE_NOT_FOUND'
+    });
+  }
+
+  res.json({
+    success: true,
+    data: device
+  });
+});
+
+export const registerIoTDevice = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const deviceData = req.body;
+
+  // Check if device already exists
+  const existingDevice = await IoTDevice.findOne({ deviceId: deviceData.deviceId });
+  if (existingDevice) {
+    return res.status(409).json({
+      success: false,
+      message: 'Device with this ID already exists',
+      code: 'DEVICE_EXISTS'
+    });
+  }
+
+  const device = new IoTDevice({
+    ...deviceData,
+    metadata: {
+      ...deviceData.metadata,
+      installedBy: req.user?.id,
+      installedAt: new Date()
+    }
+  });
+
+  await device.save();
+
+  // Publish device registration event
+  await publishToKafka('iot_devices', {
+    type: 'device_registered',
+    deviceId: device.deviceId,
+    deviceType: device.type,
+    location: device.location
+  });
+
+  logger.info(`IoT device registered: ${device.deviceId} (${device.type})`);
+
+  res.status(201).json({
+    success: true,
+    message: 'IoT device registered successfully',
+    data: device
+  });
+});
+
+export const updateIoTDevice = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { id } = req.params;
+  const updates = req.body;
+
+  const device = await IoTDevice.findOneAndUpdate(
+    { deviceId: id },
+    updates,
+    { new: true, runValidators: true }
+  );
+
+  if (!device) {
+    return res.status(404).json({
+      success: false,
+      message: 'IoT device not found',
+      code: 'DEVICE_NOT_FOUND'
+    });
+  }
+
+  // Publish device update event
+  await publishToKafka('iot_devices', {
+    type: 'device_updated',
+    deviceId: device.deviceId,
+    updates
+  });
+
+  // Clear related caches
+  await cacheDelete(`iot:device:${id}:*`);
+
+  logger.info(`IoT device ${id} updated`);
+
+  res.json({
+    success: true,
+    message: 'IoT device updated successfully',
+    data: device
+  });
+});
+
+export const deleteIoTDevice = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { id } = req.params;
+
+  const device = await IoTDevice.findOneAndDelete({ deviceId: id });
+
+  if (!device) {
+    return res.status(404).json({
+      success: false,
+      message: 'IoT device not found',
+      code: 'DEVICE_NOT_FOUND'
+    });
+  }
+
+  // Publish device deletion event
+  await publishToKafka('iot_devices', {
+    type: 'device_deleted',
+    deviceId: device.deviceId
+  });
+
+  // Clear caches
+  await cacheDelete(`iot:device:${id}:*`);
+
+  logger.info(`IoT device ${id} deleted`);
+
+  res.json({
+    success: true,
+    message: 'IoT device deleted successfully'
+  });
+});
+
+export const getDeviceData = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { id } = req.params;
+  const { hours = 24 } = req.query;
+
+  const device = await IoTDevice.findOne({ deviceId: id });
+  if (!device) {
+    return res.status(404).json({
+      success: false,
+      message: 'IoT device not found',
+      code: 'DEVICE_NOT_FOUND'
+    });
+  }
+
+  // Get traffic data generated by this device
+  const trafficData = await TrafficData.find({
+    'metadata.dataSource': 'sensor',
+    intersectionId: device.intersectionId,
+    timestamp: {
+      $gte: new Date(Date.now() - parseInt(hours as string) * 60 * 60 * 1000)
+    }
+  })
+  .sort({ timestamp: -1 })
+  .limit(1000); // Limit to prevent huge responses
+
+  res.json({
+    success: true,
+    data: {
+      device: {
+        deviceId: device.deviceId,
+        type: device.type,
+        location: device.location
+      },
+      trafficData,
+      count: trafficData.length,
+      period: `${hours} hours`
+    }
+  });
+});
+
+export const sendDeviceCommand = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { id } = req.params;
+  const { command, parameters = {} } = req.body;
+
+  const device = await IoTDevice.findOne({ deviceId: id });
+  if (!device) {
+    return res.status(404).json({
+      success: false,
+      message: 'IoT device not found',
+      code: 'DEVICE_NOT_FOUND'
+    });
+  }
+
+  if (!device.status.operational) {
+    return res.status(400).json({
+      success: false,
+      message: 'Device is not operational',
+      code: 'DEVICE_OFFLINE'
+    });
+  }
+
+  try {
+    // Send command to device
+    const result = await sendIoTCommand(device, command, parameters);
+
+    // Log command in device security
+    device.security.accessLogs.push({
+      timestamp: new Date(),
+      action: `command_${command}`,
+      userId: req.user?.id,
+      ipAddress: req.ip || 'system',
+      success: result.success
+    });
+
+    await device.save();
+
+    // Publish command event
+    await publishToKafka('iot_commands', {
+      type: 'command_sent',
+      deviceId: device.deviceId,
+      command,
+      parameters,
+      result,
+      sentBy: req.user?.id
+    });
+
+    logger.info(`Command ${command} sent to device ${id} by user ${req.user?.email}`);
+
+    res.json({
+      success: true,
+      message: 'Command sent successfully',
+      data: {
+        deviceId: id,
+        command,
+        result,
+        timestamp: new Date()
+      }
+    });
+
+  } catch (error) {
+    logger.error(`Failed to send command to device ${id}:`, error);
+
+    res.status(500).json({
+      success: false,
+      message: 'Failed to send command to device',
+      code: 'COMMAND_FAILED'
+    });
+  }
+});
+
+export const getDeviceStatus = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { id } = req.params;
+
+  const device = await IoTDevice.findOne({ deviceId: id });
+  if (!device) {
+    return res.status(404).json({
+      success: false,
+      message: 'IoT device not found',
+      code: 'DEVICE_NOT_FOUND'
+    });
+  }
+
+  // Calculate additional status metrics
+  const status = {
+    ...device.status,
+    age: device.ageDays,
+    warrantyStatus: device.warrantyStatus,
+    maintenanceStatus: device.maintenanceStatus,
+    connectivity: device.connectivity,
+    lastReadingAge: device.data.lastReading ?
+      Math.floor((Date.now() - new Date(device.data.lastReading.timestamp).getTime()) / (1000 * 60)) : null, // minutes ago
+    firmwareUpToDate: device.firmwareVersion === 'latest', // This would be checked against a registry
+    securityStatus: device.security.vulnerabilities.length === 0 ? 'secure' : 'vulnerable'
+  };
+
+  res.json({
+    success: true,
+    data: {
+      deviceId: device.deviceId,
+      status
+    }
+  });
+});
+
+export const getDevicesByLocation = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { lng, lat, radius = 1000 } = req.query;
+
+  const devices = await IoTDevice.findDevicesByLocation(
+    parseFloat(lng as string),
+    parseFloat(lat as string),
+    parseFloat(radius as string)
+  );
+
+  res.json({
+    success: true,
+    data: devices,
+    center: {
+      longitude: parseFloat(lng as string),
+      latitude: parseFloat(lat as string)
+    },
+    radius: parseFloat(radius as string)
+  });
+});
+
+export const getDevicesByType = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { type } = req.params;
+  const { operationalOnly = false } = req.query;
+
+  const devices = await IoTDevice.findByType(type, operationalOnly === 'true');
+
+  res.json({
+    success: true,
+    data: devices,
+    type,
+    operationalOnly: operationalOnly === 'true',
+    count: devices.length
+  });
+});
+
+export const getDeviceStatistics = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const statistics = await IoTDevice.getDeviceStatistics();
+
+  res.json({
+    success: true,
+    data: statistics[0] || {
+      totalDevices: 0,
+      operationalCount: 0,
+      operationalPercentage: 0
+    },
+    generatedAt: new Date()
+  });
+});
+
+export const getDevicesNeedingMaintenance = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const devices = await IoTDevice.findDevicesNeedingMaintenance();
+
+  res.json({
+    success: true,
+    data: devices,
+    count: devices.length,
+    urgentCount: devices.filter(d => d.status.health === 'critical').length
+  });
+});
+
+export const updateDeviceFirmware = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { id } = req.params;
+  const { firmwareVersion, force = false } = req.body;
+
+  const device = await IoTDevice.findOne({ deviceId: id });
+  if (!device) {
+    return res.status(404).json({
+      success: false,
+      message: 'IoT device not found',
+      code: 'DEVICE_NOT_FOUND'
+    });
+  }
+
+  if (!device.status.operational && !force) {
+    return res.status(400).json({
+      success: false,
+      message: 'Device is not operational. Use force=true to update anyway.',
+      code: 'DEVICE_OFFLINE'
+    });
+  }
+
+  try {
+    // Send firmware update command
+    await device.updateFirmware(firmwareVersion, req.user?.id || 'system');
+
+    // Publish firmware update event
+    await publishToKafka('iot_devices', {
+      type: 'firmware_updated',
+      deviceId: device.deviceId,
+      oldVersion: device.firmwareVersion,
+      newVersion: firmwareVersion,
+      updatedBy: req.user?.id
+    });
+
+    logger.info(`Firmware updated for device ${id} to ${firmwareVersion}`);
+
+    res.json({
+      success: true,
+      message: 'Firmware update initiated successfully',
+      data: {
+        deviceId: id,
+        firmwareVersion,
+        status: 'updating'
+      }
+    });
+
+  } catch (error) {
+    logger.error(`Firmware update failed for device ${id}:`, error);
+
+    res.status(500).json({
+      success: false,
+      message: 'Firmware update failed',
+      code: 'FIRMWARE_UPDATE_FAILED'
+    });
+  }
+});
+
+export const calibrateDevice = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { id } = req.params;
+  const { calibrationData } = req.body;
+
+  const device = await IoTDevice.findOne({ deviceId: id });
+  if (!device) {
+    return res.status(404).json({
+      success: false,
+      message: 'IoT device not found',
+      code: 'DEVICE_NOT_FOUND'
+    });
+  }
+
+  await device.calibrate(req.user?.id || 'system', calibrationData);
+
+  // Publish calibration event
+  await publishToKafka('iot_devices', {
+    type: 'device_calibrated',
+    deviceId: device.deviceId,
+    calibrationData,
+    performedBy: req.user?.id
+  });
+
+  logger.info(`Device ${id} calibrated by user ${req.user?.email}`);
+
+  res.json({
+    success: true,
+    message: 'Device calibrated successfully',
+    data: {
+      deviceId: id,
+      calibrationDate: new Date(),
+      nextCalibration: device.maintenance.schedule.find(s => s.type === 'calibration')?.nextDue
+    }
+  });
+});
+
+export const reportDeviceAnomaly = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { id } = req.params;
+  const { anomalyType, severity, description } = req.body;
+
+  const device = await IoTDevice.findOne({ deviceId: id });
+  if (!device) {
+    return res.status(404).json({
+      success: false,
+      message: 'IoT device not found',
+      code: 'DEVICE_NOT_FOUND'
+    });
+  }
+
+  await device.reportAnomaly(anomalyType, severity, description);
+
+  // Publish anomaly event
+  await publishToKafka('iot_devices', {
+    type: 'device_anomaly',
+    deviceId: device.deviceId,
+    anomalyType,
+    severity,
+    description
+  });
+
+  // Create maintenance alert if severity is high
+  if (severity === 'high') {
+    await device.addMaintenanceAlert('anomaly_detected', 'warning',
+      `High severity anomaly detected: ${description}`);
+  }
+
+  logger.warn(`Anomaly reported for device ${id}: ${description}`);
+
+  res.json({
+    success: true,
+    message: 'Device anomaly reported successfully',
+    data: {
+      deviceId: id,
+      anomalyType,
+      severity,
+      anomalyCount: device.data.anomalies.length
+    }
+  });
+});
+
+export const getDeviceMaintenanceHistory = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { id } = req.params;
+
+  const device = await IoTDevice.findOne({ deviceId: id });
+  if (!device) {
+    return res.status(404).json({
+      success: false,
+      message: 'IoT device not found',
+      code: 'DEVICE_NOT_FOUND'
+    });
+  }
+
+  const maintenanceHistory = {
+    schedule: device.maintenance.schedule,
+    workOrders: device.maintenance.workOrders,
+    alerts: device.maintenance.alerts,
+    calibrationHistory: device.data.calibrationHistory,
+    anomalies: device.data.anomalies.slice(-20) // Last 20 anomalies
+  };
+
+  res.json({
+    success: true,
+    data: {
+      deviceId: id,
+      maintenanceHistory
+    }
+  });
+});
+
+export const createMaintenanceWorkOrder = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { id } = req.params;
+  const { type, assignedTo, notes } = req.body;
+
+  const device = await IoTDevice.findOne({ deviceId: id });
+  if (!device) {
+    return res.status(404).json({
+      success: false,
+      message: 'IoT device not found',
+      code: 'DEVICE_NOT_FOUND'
+    });
+  }
+
+  await device.createWorkOrder(type, assignedTo, notes);
+
+  // Publish work order event
+  await publishToKafka('iot_maintenance', {
+    type: 'work_order_created',
+    deviceId: device.deviceId,
+    workOrderType: type,
+    assignedTo,
+    createdBy: req.user?.id
+  });
+
+  logger.info(`Maintenance work order created for device ${id}`);
+
+  res.json({
+    success: true,
+    message: 'Maintenance work order created successfully',
+    data: {
+      deviceId: id,
+      workOrder: device.maintenance.workOrders[device.maintenance.workOrders.length - 1]
+    }
+  });
+});
+
+export const getDeviceSecurityAudit = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { id } = req.params;
+
+  const device = await IoTDevice.findOne({ deviceId: id });
+  if (!device) {
+    return res.status(404).json({
+      success: false,
+      message: 'IoT device not found',
+      code: 'DEVICE_NOT_FOUND'
+    });
+  }
+
+  const securityAudit = {
+    vulnerabilities: device.security.vulnerabilities,
+    accessLogs: device.security.accessLogs.slice(-50), // Last 50 access logs
+    lastSecurityAudit: device.security.lastSecurityAudit,
+    authenticationKey: device.security.authenticationKey ? '[REDACTED]' : null,
+    encryptionEnabled: device.configuration.encryptionEnabled
+  };
+
+  res.json({
+    success: true,
+    data: {
+      deviceId: id,
+      securityAudit
+    }
+  });
+});
+
+export const bulkDeviceCommand = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { deviceIds, command, parameters = {} } = req.body;
+
+  if (!Array.isArray(deviceIds) || deviceIds.length === 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'Device IDs array is required',
+      code: 'INVALID_REQUEST'
+    });
+  }
+
+  if (deviceIds.length > 100) {
+    return res.status(400).json({
+      success: false,
+      message: 'Maximum 100 devices can be commanded at once',
+      code: 'TOO_MANY_DEVICES'
+    });
+  }
+
+  const results = [];
+  const errors = [];
+
+  for (const deviceId of deviceIds) {
+    try {
+      const device = await IoTDevice.findOne({ deviceId });
+      if (!device) {
+        errors.push({ deviceId, error: 'Device not found' });
+        continue;
+      }
+
+      if (!device.status.operational) {
+        errors.push({ deviceId, error: 'Device is not operational' });
+        continue;
+      }
+
+      const result = await sendIoTCommand(device, command, parameters);
+      results.push({ deviceId, result });
+
+    } catch (error) {
+      errors.push({ deviceId, error: error.message });
+    }
+  }
+
+  res.json({
+    success: true,
+    message: `Command sent to ${results.length} devices, ${errors.length} failed`,
+    data: {
+      results,
+      errors,
+      summary: {
+        successful: results.length,
+        failed: errors.length
+      }
+    }
+  });
+});

@@ -1,0 +1,111 @@
+# PostgreSQL configuration for Smart City Traffic Optimizer
+# {{ ansible_managed }}
+
+# Connection Settings
+listen_addresses = '{{ postgresql_listen_addresses | default("*") }}'
+port = {{ postgresql_port | default(5432) }}
+max_connections = {{ postgresql_max_connections | default(200) }}
+unix_socket_directories = '/var/run/postgresql'
+shared_preload_libraries = 'pg_stat_statements,pg_buffercache,pg_prewarm,timescaledb'
+
+# Memory Settings
+shared_buffers = {{ postgresql_shared_buffers | default('256MB') }}
+effective_cache_size = {{ postgresql_effective_cache_size | default('1GB') }}
+work_mem = {{ postgresql_work_mem | default('4MB') }}
+maintenance_work_mem = {{ postgresql_maintenance_work_mem | default('64MB') }}
+wal_buffers = {{ postgresql_wal_buffers | default('16MB') }}
+default_statistics_target = {{ postgresql_default_statistics_target | default(100) }}
+
+# Checkpoint Settings
+checkpoint_segments = {{ postgresql_checkpoint_segments | default(32) }}
+checkpoint_completion_target = {{ postgresql_checkpoint_completion_target | default(0.9) }}
+wal_level = {{ postgresql_wal_level | default('replica') }}
+archive_mode = {{ postgresql_archive_mode | default('on') }}
+archive_command = '{{ postgresql_archive_command | default("cp %p /var/lib/postgresql/wal/%f") }}'
+max_wal_senders = {{ postgresql_max_wal_senders | default(10) }}
+wal_keep_segments = {{ postgresql_wal_keep_segments | default(32) }}
+
+# Replication Settings
+{% if postgresql_replication_enabled %}
+hot_standby = on
+wal_log_hints = on
+{% endif %}
+
+# Query Tuning
+random_page_cost = {{ postgresql_random_page_cost | default(1.1) }}
+effective_io_concurrency = {{ postgresql_effective_io_concurrency | default(200) }}
+cpu_tuple_cost = {{ postgresql_cpu_tuple_cost | default(0.01) }}
+cpu_index_tuple_cost = {{ postgresql_cpu_index_tuple_cost | default(0.005) }}
+cpu_operator_cost = {{ postgresql_cpu_operator_cost | default(0.0025) }}
+
+# Logging
+log_line_prefix = '{{ postgresql_log_line_prefix | default("%t [%p]: [%l-1] user=%u,db=%d,app=%a,client=%h ") }}'
+log_statement = '{{ postgresql_log_statement | default("ddl") }}'
+log_duration = {{ postgresql_log_duration | default('on') }}
+log_lock_waits = {{ postgresql_log_lock_waits | default('on') }}
+log_temp_files = {{ postgresql_log_temp_files | default(0) }}
+log_checkpoints = {{ postgresql_log_checkpoints | default('on') }}
+log_connections = {{ postgresql_log_connections | default('on') }}
+log_disconnections = {{ postgresql_log_disconnections | default('on') }}
+log_error_verbosity = {{ postgresql_log_error_verbosity | default('verbose') }}
+
+# Autovacuum
+autovacuum = {{ postgresql_autovacuum | default('on') }}
+autovacuum_max_workers = {{ postgresql_autovacuum_max_workers | default(3) }}
+autovacuum_naptime = {{ postgresql_autovacuum_naptime | default('20s') }}
+autovacuum_vacuum_threshold = {{ postgresql_autovacuum_vacuum_threshold | default(50) }}
+autovacuum_analyze_threshold = {{ postgresql_autovacuum_analyze_threshold | default(50) }}
+autovacuum_vacuum_scale_factor = {{ postgresql_autovacuum_vacuum_scale_factor | default(0.02) }}
+autovacuum_analyze_scale_factor = {{ postgresql_autovacuum_analyze_scale_factor | default(0.01) }}
+
+# Background Writer
+bgwriter_delay = {{ postgresql_bgwriter_delay | default('200ms') }}
+bgwriter_lru_maxpages = {{ postgresql_bgwriter_lru_maxpages | default(100) }}
+bgwriter_lru_multiplier = {{ postgresql_bgwriter_lru_multiplier | default(2.0) }}
+
+# Time Series Optimization (TimescaleDB)
+timescaledb.max_background_workers = {{ postgresql_timescaledb_max_background_workers | default(16) }}
+
+# Extensions
+pg_stat_statements.max = {{ postgresql_pg_stat_statements_max | default(10000) }}
+pg_stat_statements.track = {{ postgresql_pg_stat_statements_track | default('all') }}
+pg_stat_statements.track_utility = {{ postgresql_pg_stat_statements_track_utility | default('off') }}
+pg_stat_statements.save = {{ postgresql_pg_stat_statements_save | default('on') }}
+
+# Security
+password_encryption = {{ postgresql_password_encryption | default('scram-sha-256') }}
+ssl = {{ postgresql_ssl | default('on') }}
+ssl_cert_file = '{{ postgresql_ssl_cert_file | default("/etc/ssl/certs/ssl-cert-snakeoil.pem") }}'
+ssl_key_file = '{{ postgresql_ssl_ssl_key_file | default("/etc/ssl/private/ssl-cert-snakeoil.key") }}'
+ssl_ca_file = '{{ postgresql_ssl_ca_file | default("") }}'
+
+# Performance Monitoring
+track_activities = {{ postgresql_track_activities | default('on') }}
+track_counts = {{ postgresql_track_counts | default('on') }}
+track_functions = {{ postgresql_track_functions | default('pl') }}
+track_io_timing = {{ postgresql_track_io_timing | default('on') }}
+
+# Custom Settings for Smart City Traffic
+# Connection pooling
+max_prepared_transactions = {{ postgresql_max_prepared_transactions | default(0) }}
+
+# Query optimization for spatial queries
+geqo = {{ postgresql_geqo | default('on') }}
+geqo_threshold = {{ postgresql_geqo_threshold | default(12) }}
+from_collapse_limit = {{ postgresql_from_collapse_limit | default(8) }}
+join_collapse_limit = {{ postgresql_join_collapse_limit | default(8) }}
+
+# PostGIS optimization
+postgis.backend = {{ postgresql_postgis_backend | default('geos') }}
+postgis.gdal_enabled_drivers = '{{ postgresql_postgis_gdal_enabled_drivers | default("ENABLE_ALL") }}'
+
+# TimescaleDB chunk settings
+timescaledb.max_open_chunks_per_insert = {{ postgresql_timescaledb_max_open_chunks_per_insert | default(1000) }}
+timescaledb.max_cached_chunks_per_hypertable = {{ postgresql_timescaledb_max_cached_chunks_per_hypertable | default(100) }}
+
+# Monitoring and alerting thresholds
+deadlock_timeout = {{ postgresql_deadlock_timeout | default('1s') }}
+log_min_duration_statement = {{ postgresql_log_min_duration_statement | default('1000') }}
+
+# Include additional configuration files
+include_dir = 'conf.d'

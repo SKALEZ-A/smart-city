@@ -1,0 +1,346 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  scrape_timeout: 10s
+
+rule_files:
+  - "alert_rules.yml"
+  - "recording_rules.yml"
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+          - alertmanager:9093
+      scheme: http
+      timeout: 10s
+
+scrape_configs:
+  # Backend API Service
+  - job_name: 'traffic-backend'
+    static_configs:
+      - targets: ['traffic-backend:3000']
+    metrics_path: '/metrics'
+    scrape_interval: 10s
+    scrape_timeout: 5s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: backend-api
+      - target_label: environment
+        replacement: production
+
+  # AI Engine Service
+  - job_name: 'traffic-ai-engine'
+    static_configs:
+      - targets: ['traffic-ai-engine:8000']
+    metrics_path: '/metrics'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: ai-engine
+      - target_label: environment
+        replacement: production
+
+  # Frontend Service
+  - job_name: 'traffic-frontend'
+    static_configs:
+      - targets: ['traffic-frontend:80']
+    metrics_path: '/metrics'
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: frontend
+      - target_label: environment
+        replacement: production
+
+  # Mobile API Service
+  - job_name: 'traffic-mobile-api'
+    static_configs:
+      - targets: ['traffic-mobile-api:3001']
+    metrics_path: '/metrics'
+    scrape_interval: 20s
+    scrape_timeout: 10s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: mobile-api
+      - target_label: environment
+        replacement: production
+
+  # IoT Simulator Service
+  - job_name: 'traffic-iot-simulator'
+    static_configs:
+      - targets: ['traffic-iot-simulator:4000']
+    metrics_path: '/metrics'
+    scrape_interval: 30s
+    scrape_timeout: 15s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: iot-simulator
+      - target_label: environment
+        replacement: production
+
+  # PostgreSQL Database
+  - job_name: 'traffic-postgres'
+    static_configs:
+      - targets: ['traffic-postgres:9187']
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: postgresql
+      - target_label: environment
+        replacement: production
+
+  # Redis Cache
+  - job_name: 'traffic-redis'
+    static_configs:
+      - targets: ['traffic-redis:9121']
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: redis
+      - target_label: environment
+        replacement: production
+
+  # InfluxDB
+  - job_name: 'traffic-influxdb'
+    static_configs:
+      - targets: ['traffic-influxdb:8086']
+    metrics_path: '/metrics'
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: influxdb
+      - target_label: environment
+        replacement: production
+
+  # Elasticsearch
+  - job_name: 'traffic-elasticsearch'
+    static_configs:
+      - targets: ['traffic-elasticsearch:9200']
+    metrics_path: '/_prometheus/metrics'
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: elasticsearch
+      - target_label: environment
+        replacement: production
+
+  # Kafka Brokers
+  - job_name: 'traffic-kafka'
+    static_configs:
+      - targets:
+          - 'traffic-kafka-0:9094'
+          - 'traffic-kafka-1:9094'
+          - 'traffic-kafka-2:9094'
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: kafka
+      - target_label: environment
+        replacement: production
+
+  # Kubernetes Metrics
+  - job_name: 'kubernetes-apiservers'
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names:
+            - default
+    scheme: https
+    tls_config:
+      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      insecure_skip_verify: true
+    bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+        action: keep
+        regex: default;kubernetes;https
+      - target_label: __address__
+        replacement: kubernetes.default.svc:443
+      - target_label: service
+        replacement: kubernetes-apiserver
+      - target_label: environment
+        replacement: production
+
+  - job_name: 'kubernetes-nodes'
+    scheme: https
+    tls_config:
+      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      insecure_skip_verify: true
+    bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    kubernetes_sd_configs:
+      - role: node
+    relabel_configs:
+      - action: labelmap
+        regex: __meta_kubernetes_node_label_(.+)
+      - target_label: __address__
+        replacement: kubernetes.default.svc:443
+      - source_labels: [__meta_kubernetes_node_name]
+        regex: (.+)
+        target_label: __metrics_path__
+        replacement: /api/v1/nodes/${1}/proxy/metrics
+      - target_label: service
+        replacement: kubernetes-nodes
+      - target_label: environment
+        replacement: production
+
+  - job_name: 'kubernetes-pods'
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+            - smart-city-traffic
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        action: keep
+        regex: true
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+        action: replace
+        target_label: __metrics_path__
+        regex: (.+)
+      - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+        action: replace
+        regex: ([^:]+)(?::\d+)?;(\d+)
+        replacement: $1:$2
+        target_label: __address__
+      - action: labelmap
+        regex: __meta_kubernetes_pod_label_(.+)
+      - source_labels: [__meta_kubernetes_namespace]
+        action: replace
+        target_label: kubernetes_namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        action: replace
+        target_label: kubernetes_pod_name
+      - target_label: service
+        replacement: kubernetes-pods
+      - target_label: environment
+        replacement: production
+
+  - job_name: 'kubernetes-cadvisor'
+    scheme: https
+    tls_config:
+      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      insecure_skip_verify: true
+    bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    kubernetes_sd_configs:
+      - role: node
+    relabel_configs:
+      - action: labelmap
+        regex: __meta_kubernetes_node_label_(.+)
+      - target_label: __address__
+        replacement: kubernetes.default.svc:443
+      - source_labels: [__meta_kubernetes_node_name]
+        regex: (.+)
+        target_label: __metrics_path__
+        replacement: /api/v1/nodes/${1}/proxy/metrics/cadvisor
+      - target_label: service
+        replacement: kubernetes-cadvisor
+      - target_label: environment
+        replacement: production
+
+  # Node Exporter (if running as daemonset)
+  - job_name: 'node-exporter'
+    static_configs:
+      - targets: ['node-exporter:9100']
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: node-exporter
+      - target_label: environment
+        replacement: production
+
+  # NGINX Ingress Controller
+  - job_name: 'nginx-ingress'
+    static_configs:
+      - targets: ['traffic-ingress-nginx-controller:10254']
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: nginx-ingress
+      - target_label: environment
+        replacement: production
+
+  # External Services Monitoring
+  - job_name: 'external-weather-api'
+    static_configs:
+      - targets: ['weather-api.external.com:443']
+    metrics_path: '/metrics'
+    scrape_interval: 60s
+    scrape_timeout: 30s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: weather-api
+      - target_label: environment
+        replacement: external
+
+  - job_name: 'external-maps-api'
+    static_configs:
+      - targets: ['api.mapbox.com:443']
+    metrics_path: '/metrics'
+    scrape_interval: 60s
+    scrape_timeout: 30s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+      - target_label: service
+        replacement: maps-api
+      - target_label: environment
+        replacement: external
+
+  # Blackbox Exporter for External Endpoints
+  - job_name: 'blackbox'
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - https://api.traffic.yourcity.gov/health
+          - https://traffic.yourcity.gov/health
+          - https://emergency.city.gov/api/health
+          - https://transit.city.gov/api/health
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+      - target_label: service
+        replacement: blackbox-exporter
+      - target_label: environment
+        replacement: production

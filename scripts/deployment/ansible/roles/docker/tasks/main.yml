@@ -1,0 +1,106 @@
+---
+# Docker role tasks for Smart City Traffic Optimizer
+# This role handles Docker installation and configuration
+
+- name: Install Docker dependencies
+  package:
+    name:
+      - apt-transport-https
+      - ca-certificates
+      - curl
+      - gnupg
+      - lsb-release
+    state: present
+  when: ansible_os_family == 'Debian'
+
+- name: Add Docker GPG key
+  apt_key:
+    url: https://download.docker.com/linux/ubuntu/gpg
+    state: present
+  when: ansible_os_family == 'Debian'
+
+- name: Add Docker repository
+  apt_repository:
+    repo: deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable
+    state: present
+    filename: docker
+  when: ansible_os_family == 'Debian'
+
+- name: Install Docker CE
+  package:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-compose-plugin
+    state: present
+
+- name: Install Docker for RedHat
+  package:
+    name:
+      - docker
+      - docker-compose
+    state: present
+  when: ansible_os_family == 'RedHat'
+
+- name: Start and enable Docker service
+  service:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Create Docker group
+  group:
+    name: docker
+    state: present
+
+- name: Add deploy user to docker group
+  user:
+    name: "{{ deploy_user | default('deploy') }}"
+    groups: docker
+    append: yes
+
+- name: Configure Docker daemon
+  template:
+    src: daemon.json.j2
+    dest: /etc/docker/daemon.json
+    mode: '0644'
+  notify: restart docker
+
+- name: Create Docker networks
+  docker_network:
+    name: "{{ item }}"
+    driver: bridge
+    state: present
+  loop:
+    - smart-city-backend
+    - smart-city-frontend
+    - smart-city-monitoring
+
+- name: Install Docker cleanup script
+  template:
+    src: docker-cleanup.sh.j2
+    dest: /usr/local/bin/docker-cleanup
+    mode: '0755'
+
+- name: Configure Docker log rotation
+  template:
+    src: docker-logrotate.j2
+    dest: /etc/logrotate.d/docker
+    mode: '0644'
+
+- name: Install Docker monitoring
+  include_tasks: monitoring.yml
+  when: enable_docker_monitoring | default(true)
+
+- name: Configure Docker security
+  include_tasks: security.yml
+  when: enable_docker_security | default(true)
+
+- name: Setup Docker registry authentication
+  include_tasks: registry.yml
+  when: docker_registry_url is defined
+
+- name: Configure Docker build cache
+  include_tasks: build-cache.yml
+  when: enable_build_cache | default(false)

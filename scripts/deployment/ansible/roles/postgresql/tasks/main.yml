@@ -1,0 +1,130 @@
+---
+# PostgreSQL role tasks for Smart City Traffic Optimizer
+# This role handles PostgreSQL installation and configuration
+
+- name: Install PostgreSQL
+  package:
+    name:
+      - postgresql
+      - postgresql-contrib
+      - postgresql-client
+      - postgresql-server-dev-all
+      - python3-psycopg2
+    state: present
+
+- name: Start and enable PostgreSQL service
+  service:
+    name: postgresql
+    state: started
+    enabled: true
+
+- name: Configure PostgreSQL
+  template:
+    src: postgresql.conf.j2
+    dest: /etc/postgresql/{{ postgresql_version }}/main/postgresql.conf
+    mode: '0644'
+    owner: postgres
+    group: postgres
+  notify: restart postgresql
+
+- name: Configure PostgreSQL client authentication
+  template:
+    src: pg_hba.conf.j2
+    dest: /etc/postgresql/{{ postgresql_version }}/main/pg_hba.conf
+    mode: '0644'
+    owner: postgres
+    group: postgres
+  notify: restart postgresql
+
+- name: Create PostgreSQL directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: '0750'
+  loop:
+    - /var/lib/postgresql/backups
+    - /var/log/postgresql
+    - /etc/postgresql/{{ postgresql_version }}/main/conf.d
+
+- name: Create smart_city database
+  postgresql_db:
+    name: smart_city_{{ env }}
+    owner: "{{ db_user }}"
+    encoding: UTF-8
+    lc_collate: en_US.UTF-8
+    lc_ctype: en_US.UTF-8
+    template: template0
+  become_user: postgres
+
+- name: Create smart_city user
+  postgresql_user:
+    db: smart_city_{{ env }}
+    name: "{{ db_user }}"
+    password: "{{ db_password }}"
+    priv: ALL
+    role_attr_flags: CREATEDB,NOSUPERUSER
+  become_user: postgres
+
+- name: Install PostgreSQL extensions
+  postgresql_ext:
+    db: smart_city_{{ env }}
+    name: "{{ item }}"
+    state: present
+  become_user: postgres
+  loop:
+    - postgis
+    - postgis_topology
+    - postgis_raster
+    - postgis_sfcgal
+    - fuzzystrmatch
+    - postgis_tiger_geocoder
+    - address_standardizer
+    - address_standardizer_data_us
+    - pg_stat_statements
+    - pg_buffercache
+    - pg_prewarm
+    - timescaledb
+
+- name: Configure PostgreSQL extensions
+  template:
+    src: extensions.sql.j2
+    dest: /tmp/extensions.sql
+    mode: '0644'
+
+- name: Run extension configuration
+  postgresql_query:
+    db: smart_city_{{ env }}
+    path_to_script: /tmp/extensions.sql
+  become_user: postgres
+
+- name: Create database schema
+  postgresql_query:
+    db: smart_city_{{ env }}
+    path_to_script: "{{ role_path }}/files/schema.sql"
+  become_user: postgres
+
+- name: Configure PostgreSQL monitoring
+  include_tasks: monitoring.yml
+  when: enable_postgresql_monitoring | default(true)
+
+- name: Configure PostgreSQL backup
+  include_tasks: backup.yml
+  when: enable_postgresql_backup | default(true)
+
+- name: Configure PostgreSQL replication
+  include_tasks: replication.yml
+  when: enable_postgresql_replication | default(false)
+
+- name: Configure PostgreSQL high availability
+  include_tasks: ha.yml
+  when: enable_postgresql_ha | default(false)
+
+- name: Configure PostgreSQL security
+  include_tasks: security.yml
+  when: enable_postgresql_security | default(true)
+
+- name: Setup PostgreSQL maintenance tasks
+  include_tasks: maintenance.yml
+  when: enable_postgresql_maintenance | default(true)
